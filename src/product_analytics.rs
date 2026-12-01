@@ -274,6 +274,8 @@ pub struct ProductAnalyticsQuery {
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
 pub struct ProductAnalyticsResponse {
     pub focus: ProductAnalyticsFocus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_matching_at: Option<String>,
     pub summary: Vec<ProductAnalyticsMetric>,
     pub series: Vec<ProductAnalyticsSeriesPoint>,
     pub breakdowns: Vec<ProductAnalyticsBreakdown>,

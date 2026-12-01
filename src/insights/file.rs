@@ -52,6 +52,43 @@ impl InsightStore {
                 Err(err) => Err(err),
             },
             Operation::List { cursor, limit } => list(&dir, cursor.as_deref(), limit),
+            Operation::ReadAccess(id) => {
+                let digest = match fs::read_to_string(dir.join("access").join(id)) {
+                    Ok(hash) => Some(hash),
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+                    Err(err) => return Err(err),
+                };
+                Ok(Output::Access { digest })
+            }
+            Operation::SetAccess { id, digest } => {
+                if !dir.join(&id).try_exists()? {
+                    return Ok(Output::Missing);
+                }
+                let access_dir = dir.join("access");
+                fs::create_dir_all(&access_dir)?;
+                let path = access_dir.join(id);
+                match &digest {
+                    Some(hash) => {
+                        let temp = access_dir.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
+                        let mut file = fs::File::create_new(&temp)?;
+                        let result = file
+                            .write_all(hash.as_bytes())
+                            .and_then(|()| file.sync_all())
+                            .and_then(|()| fs::rename(&temp, path));
+                        if result.is_err() {
+                            let _ = fs::remove_file(temp);
+                        }
+                        result?;
+                    }
+                    None => match fs::remove_file(path) {
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                        result => result?,
+                    },
+                }
+                fs::File::open(access_dir)?.sync_all()?;
+                fs::File::open(dir)?.sync_all()?;
+                Ok(Output::Access { digest })
+            }
         })
         .await?
     }

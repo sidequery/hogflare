@@ -21,6 +21,7 @@ test("author, explore and reopen a project insight", async () => {
     let saved;
     let degraded = false;
     let readinessChecks = 0;
+    let apiEnabled = false;
     page.on("pageerror", error => uncaught.push(error.message));
     await page.route("**/*", async route => {
       const url = new URL(route.request().url());
@@ -38,6 +39,14 @@ test("author, explore and reopen a project insight", async () => {
         return route.fulfill({json:{insights:[saved], next_cursor:null}});
       }
       if (url.pathname === "/analytics/api/insights/demo-insight") return route.fulfill({json:saved});
+      if (url.pathname === "/analytics/api/insights/demo-insight/access") {
+        if (route.request().method() === "POST") {
+          apiEnabled = true;
+          return route.fulfill({status:201, json:{token:"test-token", endpoint:"/api/insights/demo-insight/results"}});
+        }
+        if (route.request().method() === "DELETE") apiEnabled = false;
+        return route.fulfill({json:{enabled:apiEnabled}});
+      }
       if (url.pathname === "/analytics/api/readiness") {
         readinessChecks += 1;
         return route.fulfill({json:{status:"degraded", checks:[{name:"warehouse", status:"unavailable", detail:"Check the Iceberg catalog connection."}]}});
@@ -106,6 +115,18 @@ test("author, explore and reopen a project insight", async () => {
     await page.waitForURL("**/analytics?insight=demo-insight");
     expect(saved.query).toMatchObject({date_from:"2026-05-11T12:00:00.000Z", property_value:"paid", metric:"events.unique_users"});
     await page.getByRole("button", {name:"Saved insights"}).click();
+    await page.getByRole("button", {name:"API access"}).click();
+    const access = page.getByRole("dialog", {name:"Insight API access"});
+    await access.getByRole("button", {name:"Create token"}).click();
+    expect(await access.getByLabel("Example API request").inputValue()).toContain("Authorization: Bearer test-token");
+    await access.getByRole("button", {name:"Close"}).click();
+    await page.getByRole("button", {name:"API access"}).click();
+    await access.getByRole("button", {name:"Revoke token"}).waitFor();
+    expect(await access.getByLabel("Example API request").count()).toBe(0);
+    await access.getByRole("button", {name:"Revoke token"}).click();
+    await access.getByRole("button", {name:"Create token"}).waitFor();
+    expect(apiEnabled).toBe(false);
+    await access.getByRole("button", {name:"Close"}).click();
     await page.getByRole("link", {name:"Paid workspace adoption"}).click();
     await page.reload();
     await page.getByRole("button", {name:"Workspace Created · Unique people"}).waitFor();
