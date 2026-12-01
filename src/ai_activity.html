@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AI &amp; MCP activity · Hogflare</title>
+  <link rel="stylesheet" href="/static/reviewer.css">
+  <style>
+    .activity .section-head,.activity .pager{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:16px 0 8px}
+    .activity h2{margin:0;font-size:16px;overflow-wrap:anywhere}
+    .activity .pager{justify-content:flex-end}
+    .activity .surface{overflow-x:auto}
+    .activity td{overflow-wrap:anywhere;min-width:70px}
+    .activity td:first-child{min-width:150px}
+    .activity .tabs,.activity .links{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+    .activity .tabs button[aria-pressed=true]{background:#eae6f4;color:#544486;border-color:#d7cdea}
+    .activity .metadata{display:block;color:var(--muted);font-size:12px}
+    .activity .failed{color:#a13c2e}
+    .activity a{color:var(--accent);text-underline-offset:2px}
+    .activity .timeline{list-style:none;padding:0}
+    .activity .timeline li{display:grid;grid-template-columns:160px minmax(0,1fr) auto;gap:16px;align-items:start;padding:14px;border-bottom:1px solid var(--edge)}
+    .activity .timeline li:last-child{border:0}
+    .activity time{color:var(--muted)}
+    .activity .timeline li>div{overflow-wrap:anywhere}
+    @media(max-width:700px){.activity .timeline li{grid-template-columns:1fr;gap:5px}}
+  </style>
+</head>
+<body>
+  <!-- reviewer-navigation -->
+  <main class="workbench activity">
+    <header class="heading"><h1>AI &amp; MCP activity</h1></header>
+    <p id="status" role="status" aria-live="polite" class="muted"></p>
+    <div id="content"></div>
+  </main>
+  <script type="module">
+    const content = document.querySelector("#content"), status = document.querySelector("#status");
+    const params = new URLSearchParams(location.search), offset = Number(params.get("offset")) || 0;
+    function el(tag, text, cls) {
+      const node = document.createElement(tag);
+      if (text != null) node.textContent = text;
+      if (cls) node.className = cls;
+      return node;
+    }
+    function link(label, path, options) {
+      const node = el("a",label);
+      node.href = path + "?" + new URLSearchParams(options);
+      return node;
+    }
+    function activityLink(label, changes) {
+      const next = new URLSearchParams(params);
+      for (const [key,value] of Object.entries(changes)) {
+        if (value == null) next.delete(key); else next.set(key,value);
+      }
+      return link(label,"/ai-activity",next);
+    }
+    const kinds = {trace:"Trace",session:"MCP session",event:"Event"};
+    const number = n => n == null ? "—" : n.toLocaleString();
+    const latency = n => n == null ? "—" : number(Math.round(n)) + " ms";
+    const cost = n => n == null ? "—" : n.toLocaleString("en-US",{style:"currency",currency:"USD",maximumSignificantDigits:6});
+    const date = t => t ? new Date(t).toLocaleString() : "—";
+    function table(headers, rows, emptyText) {
+      const wrap = el("div",null,"surface");
+      if (!rows.length) { wrap.append(el("p",emptyText,"empty")); return wrap; }
+      const grid = el("table"), header = grid.createTHead().insertRow(), body = grid.createTBody();
+      for (const label of headers) header.append(el("th",label));
+      for (const cells of rows) {
+        const row = body.insertRow();
+        for (const value of cells) {
+          const cell = row.insertCell();
+          if (value instanceof Node) cell.append(value); else cell.textContent = value;
+        }
+      }
+      wrap.append(grid);
+      return wrap;
+    }
+    function pager(next) {
+      if (!offset && next == null) return;
+      const nav = el("nav",null,"pager");
+      nav.setAttribute("aria-label","Pagination");
+      if (offset) nav.append(activityLink("Previous",{offset:Math.max(0,offset-50)}));
+      if (next != null) nav.append(activityLink("Next",{offset:next}));
+      content.append(nav);
+    }
+    function overview(data) {
+      const controls = el("div",null,"section-head");
+      controls.append(el("h2","Usage"));
+      const select = el("select");
+      select.setAttribute("aria-label","Activity period");
+      for (const d of [1,7,30,90]) select.add(new Option(d === 1 ? "Last 24 hours" : "Last " + d + " days",String(d)));
+      select.value = params.get("days") || "7";
+      select.onchange = () => location.assign(activityLink("",{days:select.value,offset:null}).href);
+      const tabs = el("div",null,"tabs"), metrics = el("div");
+      function show(kind) {
+        for (const b of tabs.children) b.setAttribute("aria-pressed",String(b.dataset.kind === kind));
+        const model = kind === "model";
+        const headers = [model ? "Model" : kind === "tool" ? "Tool" : "Client",model ? "Generations" : "Calls","Failures","p95 latency"];
+        if (model) headers.push("Input tokens","Output tokens","Reported cost");
+        const values = data.breakdown.filter(r=>r.kind === kind).map(r=>{
+          const group = model ? r.label || "Unspecified" : activityLink(r.label || "Unspecified",{
+            dimension:kind,label:r.label,failures_only:r.failures > 0,offset:null});
+          const cells = [group,number(r.calls),number(r.failures),latency(r.p95_ms)];
+          if (model) cells.push(number(r.input_tokens),number(r.output_tokens),
+            cost(r.cost_usd) + (r.priced_calls > 0 && r.priced_calls < r.calls ? " (" + r.priced_calls + "/" + r.calls + " priced)" : ""));
+          return cells;
+        });
+        metrics.replaceChildren(table(headers,values,model ? "No generations in this period." : "No tool calls in this period."));
+      }
+      for (const [kind,label] of Object.entries({tool:"MCP tools",client:"MCP clients",model:"AI models"})) {
+        const button = el("button",label);
+        button.type = "button"; button.dataset.kind = kind;
+        button.onclick = () => show(kind); tabs.append(button);
+      }
+      controls.append(select,tabs); content.append(controls,metrics);
+      show(data.breakdown.some(r=>r.kind === "tool") ? "tool" : "model");
+      const recent = el("div",null,"section-head");
+      recent.append(el("h2","Recent activity"));
+      content.append(recent,table(["Trace, session or event","Last active","Events","Failures","Distinct IDs"],
+        data.runs.map(r=>[activityLink(kinds[r.group_type]+" · "+r.group_id,{group_type:r.group_type,group_id:r.group_id,offset:null}),date(r.last_seen),number(r.events),number(r.failures),number(r.people)]),
+        "No activity in this period."));
+      pager(data.next_offset);
+    }
+    function calls(data) {
+      content.append(activityLink("Back to activity",{dimension:null,label:null,failures_only:null,offset:null}));
+      const head = el("div",null,"section-head");
+      const failed = params.get("failures_only") === "true";
+      head.append(el("h2",(params.get("dimension") === "tool" ? "Tool" : "Client") + " · " + (params.get("label") || "Unspecified")));
+      head.append(activityLink(failed ? "Show all calls" : "Show failed calls",{failures_only:!failed,offset:null}));
+      const rows = data.calls.map(r => {
+        const run = r.group_id == null ? "—" : activityLink(kinds[r.group_type]+" · "+r.group_id,
+          {dimension:null,label:null,failures_only:null,group_type:r.group_type,group_id:r.group_id,offset:null});
+        const result = r.failed == null ? "Unreported" : r.failed ? "Failed" : "Succeeded";
+        return [date(r.call_time),r.tool || "Unspecified",r.client || "Unspecified",result,latency(r.duration_ms),run];
+      });
+      content.append(head,table(["Time","Tool","Client","Result","Duration","Trace, session or event"],rows,
+        failed ? "No failed calls in this period." : "No calls in this period."));
+      pager(data.next_offset);
+    }
+    function trace(data) {
+      content.append(activityLink("Back to activity",{group_type:null,group_id:null,offset:null}));
+      const head = el("div",null,"section-head");
+      head.append(el("h2",kinds[params.get("group_type")] + " · " + params.get("group_id")));
+      content.append(head);
+      const list = el("ol",null,"surface timeline");
+      for (const r of data.timeline) {
+        const row = el("li"), info = el("div"), links = el("div",null,"links");
+        const label = r.event.replace(/^\$(ai_|mcp_)?/,"").replaceAll("_"," ");
+        info.append(el("strong",r.name || label));
+        const fields = [label,r.client,r.failed ? "Failed" : null,r.duration_ms == null ? null : latency(r.duration_ms),
+          r.input_tokens == null ? null : number(r.input_tokens)+" input tokens",
+          r.output_tokens == null ? null : number(r.output_tokens)+" output tokens",r.cost_usd == null ? null : cost(r.cost_usd)];
+        info.append(el("small",fields.filter(Boolean).join(" · "),"metadata" + (r.failed ? " failed" : "")));
+        if (r.span_id || r.parent_id) info.append(el("small",[r.span_id && "Span " + r.span_id,r.parent_id && "Parent " + r.parent_id].filter(Boolean).join(" · "),"metadata"));
+        if (r.distinct_id) links.append(link(r.distinct_id,"/replay",{mode:"person",distinct_id:r.distinct_id}));
+        if (r.has_replay) links.append(link("Replay","/replay",{session_id:r.session_id,event_at:r.event_time}));
+        if (r.issue) links.append(link("Error","/errors",r.uuid ? {issue:r.issue,occurrence:r.uuid} : {issue:r.issue}));
+        row.append(el("time",date(r.event_time)),info,links); list.append(row);
+      }
+      if (list.children.length) content.append(list);
+      else content.append(el("p","No events found.","empty"));
+      pager(data.next_offset);
+    }
+    try {
+      status.textContent = "Loading activity…";
+      const response = await fetch("/ai-activity/api/activity?" + params);
+      if (!response.ok) throw new Error("Activity could not be loaded (HTTP " + response.status + ").");
+      const data = await response.json();
+      status.textContent = "";
+      if (data.timeline) trace(data);
+      else if (data.calls) calls(data);
+      else overview(data);
+    } catch (error) { status.textContent = error.message; }
+  </script>
+</body>
+</html>

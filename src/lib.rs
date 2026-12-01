@@ -1,3 +1,4 @@
+mod ai_activity;
 mod capture_v1;
 pub mod config;
 pub mod extractors;
@@ -631,6 +632,7 @@ fn router(state: AppState) -> Router {
         .merge(insights::access::management())
         .merge(flag_control::routes())
         .merge(issues::routes())
+        .merge(ai_activity::routes())
         .merge(sourcemaps::routes())
         .merge(lifecycle::routes())
         .route("/", get(app_ui))

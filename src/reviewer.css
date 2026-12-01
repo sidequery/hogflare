@@ -76,6 +76,7 @@ body.workspace-compact { --workspace-width: 62px; }
 .workspace-group svg, .workspace-collapse svg { width: 17px; height: 17px; flex-shrink: 0; }
 .workspace-group [data-view=analytics] svg { color: #7962c3; }
 .workspace-group [data-view=dashboards] svg { color: #976628; }
+.workspace-group [data-view=ai-activity] svg { color: #416f92; }
 .workspace-group [data-view=replay] svg { color: #37897f; }
 .workspace-group [data-view=errors] svg { color: #ce6e4d; }
 .workspace-group [data-view=feature-flags] svg { color: #5279af; }

@@ -75,7 +75,10 @@ async fn query(State(service): State<Service>, Json(mut query): Json<Value>) -> 
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Some(operation) = fields.get("operation") {
-        if !matches!(operation.as_str(), Some("issues" | "sourcemap_upload")) {
+        if !matches!(
+            operation.as_str(),
+            Some("issues" | "sourcemap_upload" | "ai_activity")
+        ) {
             return StatusCode::BAD_REQUEST.into_response();
         }
     }

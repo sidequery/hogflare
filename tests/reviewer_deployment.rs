@@ -126,6 +126,8 @@ for line in sys.stdin:
         "/analytics/api/charts",
         "/dashboards",
         "/replay/api/events",
+        "/ai-activity",
+        "/ai-activity/api/activity",
     ] {
         let response = client.get(format!("{app_url}{path}")).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");

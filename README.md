@@ -16,6 +16,7 @@ It is built for teams that want PostHog-compatible analytics primitives in their
 - Error tracking with an issues inbox, occurrence stacks, release-specific source maps, replay links, and issue status
 - Product analytics with event and property filters, period comparisons, shareable saved insights, and drill-down to contributing sessions
 - Project dashboards that arrange saved insights into ordered tiles, with a shared date range and links to contributing sessions
+- AI and MCP activity with tool failures, client and trace timelines, usage, and recorded costs. See [AI and MCP activity](docs/ai-activity.md).
 - Session replay: PostHog recording ingestion and playback plus an R2 SQL-backed explorer for sessions, event search, funnels, friction signals, and person journeys
 - Warehouse output: event rows and person snapshots in R2 Data Catalog-backed Iceberg/Parquet tables
 - Cloudflare-native enrichment: IP, geo, colo, ASN, and related request metadata
