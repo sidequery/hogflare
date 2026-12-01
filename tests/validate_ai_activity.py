@@ -30,6 +30,10 @@ def seed_activity(path):
         ("exception", "$exception", {**trace, "$exception_fingerprint": "failed-call",
                                      "$exception_list": [{"type": "ToolError", "value": "Timeout"}]}),
         ("unpriced", "$ai_generation", {"$ai_model": "local-model", "$ai_session_id": "recorded"}),
+        ("app-error", "$ai_generation", {"$ai_trace_id": "errors", "$ai_http_status": 200, "$ai_error": "timeout"}),
+        ("http-error", "$ai_generation", {"$ai_trace_id": "errors", "$ai_http_status": 500}),
+        ("explicit-success", "$ai_generation", {"$ai_trace_id": "errors", "$ai_http_status": 500, "$ai_is_error": False}),
+        ("no-error", "$ai_generation", {"$ai_trace_id": "errors"}),
     ]
     for i, (uuid, event, props) in enumerate(events):
         con.execute("""
@@ -89,6 +93,13 @@ class ActivityTests(unittest.TestCase):
         self.assertEqual((call["name"], call["client"], call["failed"]), ("search_docs", "Support desk", True))
         self.assertEqual(len(self.activity(dimension="tool", label="search_docs")["calls"]), 2)
         self.assertEqual(self.activity(dimension="client", label="Acme", failures_only=True)["calls"], [])
+
+    def test_generation_failure_precedence(self):
+        rows = self.activity(group_type="trace", group_id="errors")["timeline"]
+        self.assertEqual({row["uuid"]: row["failed"] for row in rows},
+                         {"app-error": True, "http-error": True, "explicit-success": False, "no-error": False})
+        run = next(row for row in self.activity()["runs"] if row["group_id"] == "errors")
+        self.assertEqual(run["failures"], 2)
 
     def test_timeline_and_evidence(self):
         rows = self.activity(group_type="trace", group_id="support-trace")["timeline"]

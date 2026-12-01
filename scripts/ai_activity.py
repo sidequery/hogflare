@@ -23,8 +23,8 @@ with events as (
            properties ->> '/$ai_model' as model,
            case when event = '$mcp_tool_call' then try_cast(properties ->> '/$mcp_is_error' as boolean)
                 else coalesce(try_cast(properties ->> '/$ai_is_error' as boolean),
-                              try_cast(properties ->> '/$ai_http_status' as integer) >= 400,
-                              nullif(properties ->> '/$ai_error', '') is not null) end as failed,
+                              coalesce(try_cast(properties ->> '/$ai_http_status' as integer) >= 400, false)
+                              or nullif(properties ->> '/$ai_error', '') is not null) end as failed,
            case when event = '$mcp_tool_call' then try_cast(properties ->> '/$mcp_duration_ms' as double)
                 else 1000 * try_cast(properties ->> '/$ai_latency' as double) end as raw_ms,
            case when isfinite(raw_ms) and raw_ms >= 0 then raw_ms end as duration_ms,
