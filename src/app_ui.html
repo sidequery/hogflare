@@ -3751,6 +3751,18 @@
         const wrap = document.createElement("div");
         wrap.className = "analytics-active-filters";
         const active = [];
+        for (const [key, caption] of [["distinct_id", "Person"], ["session_id", "Session"], ["limit", "Result limit"]]) {
+          if (!analyticsConstraints.has(key)) continue;
+          active.push({
+            label: `${caption}: ${analyticsConstraints.get(key)}`,
+            remove: () => {
+              analyticsConstraints.delete(key);
+              const input = els.filters.elements.namedItem(key);
+              input.value = input.defaultValue;
+              requestAnalyticsSearch();
+            },
+          });
+        }
         for (const [key, label] of [
           ["property_key", `${insightField("property_key")} = ${insightField("property_value")}`],
           ["breakdown_property", `By ${insightField("breakdown_property")}`],

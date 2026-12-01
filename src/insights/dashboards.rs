@@ -110,7 +110,7 @@ async fn create(
     write(
         store,
         scope,
-        Uuid::new_v4().to_string(),
+        Uuid::now_v7().to_string(),
         1,
         draft,
         StatusCode::CREATED,
@@ -149,6 +149,9 @@ async fn write(
     draft: Draft,
     status: StatusCode,
 ) -> Response {
+    if scope.api_key.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, "A project is required.");
+    }
     let name = draft.name.trim();
     if name.is_empty() || name.chars().count() > 120 || draft.tiles.len() > 32 {
         return error(

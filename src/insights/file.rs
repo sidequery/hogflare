@@ -79,19 +79,26 @@ fn dashboard(
                 }
                 Err(e) => return Err(e),
             };
+            // Time-ordered v7 IDs precede legacy v4 boards, whose creation time is unknown.
+            let key = |id: uuid::Uuid| (id.get_version_num(), id);
+            let before = cursor
+                .and_then(|id| uuid::Uuid::parse_str(&id).ok())
+                .map(key);
             let mut ids = Vec::new();
             for entry in entries {
                 let id = entry?.file_name().to_string_lossy().into_owned();
-                if super::parse_id(&id).is_some() && cursor.as_ref().is_none_or(|bound| &id < bound)
-                {
-                    ids.push(id);
+                if let Ok(id) = uuid::Uuid::parse_str(&id) {
+                    let ordered = key(id);
+                    if before.is_none_or(|bound| ordered < bound) {
+                        ids.push(ordered);
+                    }
                 }
             }
             ids.sort_unstable_by(|a, b| b.cmp(a));
             let boards = ids
                 .iter()
                 .take(limit + 1)
-                .map(|id| read_board(id))
+                .map(|(_, id)| read_board(&id.to_string()))
                 .collect::<io::Result<_>>()?;
             Ok(page(boards, limit))
         }
@@ -170,6 +177,86 @@ mod tests {
         let app = routes().with_state(InsightStore(dir.into()));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         (base, server)
+    }
+
+    #[tokio::test]
+    async fn dashboard_writes_reject_blank_scope_before_reading_tiles() {
+        // A tile lookup through this root would fail because it is a file.
+        let root = tempfile::NamedTempFile::new().unwrap();
+        let (insights, server) = serve(root.path()).await;
+        let boards = insights.replace("/api/insights", "/api/dashboards");
+        let id = uuid::Uuid::new_v4().to_string();
+        let client = reqwest::Client::new();
+        for request in [
+            client
+                .post(&boards)
+                .json(&json!({"name":"Create","tiles":[id]})),
+            client
+                .put(format!("{boards}/{id}"))
+                .json(&json!({"name":"Edit","tiles":[id],"revision":1})),
+        ] {
+            let response = request.query(&[("api_key", " ")]).send().await.unwrap();
+            assert_eq!(response.status(), 400);
+            assert_eq!(
+                response.json::<Value>().await.unwrap()["error"],
+                "A project is required."
+            );
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn dashboard_pages_list_newest_first_then_legacy_boards() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = "project-a";
+        let board_dir = dir
+            .path()
+            .join(hex::encode(Sha256::digest(project)))
+            .join("dashboards");
+        fs::create_dir_all(&board_dir).unwrap();
+        // An existing v4 board may sort above every v7 ID if compared as a string.
+        let legacy = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+        fs::write(
+            board_dir.join(legacy),
+            json!({"id":legacy,"name":"Legacy","tiles":[],"revision":1}).to_string(),
+        )
+        .unwrap();
+        let (insights, server) = serve(dir.path()).await;
+        let base = insights.replace("/api/insights", "/api/dashboards");
+        let client = reqwest::Client::new();
+        for name in ["First", "Second"] {
+            client
+                .post(&base)
+                .query(&[("api_key", project)])
+                .json(&json!({"name":name,"tiles":[]}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        }
+        let mut cursor = None;
+        for expected_name in ["Second", "First", "Legacy"] {
+            let mut request = client
+                .get(&base)
+                .query(&[("api_key", project), ("limit", "1")]);
+            if let Some(id) = &cursor {
+                request = request.query(&[("cursor", id)]);
+            }
+            let result = request
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            assert_eq!(result["dashboards"][0]["name"], expected_name);
+            cursor = result["next_cursor"].as_str().map(str::to_owned);
+            assert_eq!(cursor.is_none(), expected_name == "Legacy");
+        }
+        server.abort();
     }
 
     #[tokio::test]

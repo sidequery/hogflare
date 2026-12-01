@@ -211,6 +211,13 @@ async fn worker_persists_identity_insights_and_flag_revisions(
         .json()
         .await?;
     let board_id = dashboard["id"].as_str().ok_or("dashboard missing its ID")?;
+    let recent: Value = reviewer(client.post(format!("{base_url}/analytics/api/dashboards")))
+        .json(&json!({"name":"Recent dashboard","tiles":[id]}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
     let board_url = format!("{base_url}/analytics/api/dashboards/{board_id}");
     let edit = || {
         reviewer(client.put(&board_url))
@@ -253,13 +260,27 @@ async fn worker_persists_identity_insights_and_flag_revisions(
             .await?;
     assert_eq!(board["tiles"], json!([id]));
     assert_eq!(board["revision"], 2);
-    let boards: Value = reviewer(client.get(format!("{base_url}/analytics/api/dashboards")))
+    let dashboards_url = format!("{base_url}/analytics/api/dashboards");
+    let boards: Value = reviewer(client.get(&dashboards_url))
+        .query(&[("limit", "1")])
         .send()
         .await?
         .error_for_status()?
         .json()
         .await?;
-    assert_eq!(boards["dashboards"], json!([board]));
+    assert_eq!(boards["dashboards"], json!([recent]));
+    let cursor = boards["next_cursor"]
+        .as_str()
+        .ok_or("missing dashboard cursor")?;
+    let next: Value = reviewer(client.get(&dashboards_url))
+        .query(&[("cursor", cursor), ("limit", "1")])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(next["dashboards"], json!([board]));
+    assert!(next["next_cursor"].is_null());
     let list: Value = reviewer(client.get(format!("{base_url}/analytics/api/insights")))
         .send()
         .await?

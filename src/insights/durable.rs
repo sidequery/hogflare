@@ -93,6 +93,11 @@ fn dashboard(
         record: String,
     }
     db.exec("create table if not exists dashboards (id text primary key, revision integer not null, record text not null)", None)?;
+    // Match the native (UUID version, ID) order. Old v4 IDs have no creation timestamp.
+    db.exec(
+        "create index if not exists dashboards_by_creation on dashboards (substr(id, 15, 1), id)",
+        None,
+    )?;
     let read = |id: String| -> worker::Result<Option<Dashboard>> {
         let rows = db
             .exec(
@@ -111,9 +116,13 @@ fn dashboard(
         Action::List { cursor, limit } => {
             let rows = db
                 .exec(
-                    "select record from dashboards where id < ? order by id desc limit ?",
+                    "select record from dashboards
+                     where (substr(id, 15, 1), id) < (substr(?1, 15, 1), ?1)
+                     order by substr(id, 15, 1) desc, id desc limit ?2",
                     vec![
-                        cursor.unwrap_or_else(|| "g".into()).into(),
+                        cursor
+                            .unwrap_or_else(|| uuid::Uuid::max().to_string())
+                            .into(),
                         ((limit + 1) as i64).into(),
                     ],
                 )?

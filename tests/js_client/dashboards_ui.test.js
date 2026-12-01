@@ -99,6 +99,22 @@ test("order saved insights, apply a shared range and open a filtered replay", as
     expect(effective).toMatchObject({dimension:"events.browser",distinct_id:"alex",session_id:"demo-session",
       limit:"15",event_name:"Activation",property_value:"pro",semantic_filters:'{"events.geo_country_code":["US"]}',
       date_from:"2026-04-01T00:00:00.000Z",date_to:"2026-05-01T00:00:00.000Z"});
+    const constraints = [["Person: alex", "distinct_id"], ["Session: demo-session", "session_id"], ["Result limit: 15", "limit"]];
+    const remaining = new URLSearchParams(effective);
+    for (const [label, key] of constraints) {
+      const remove = page.getByRole("button",{name:"Remove " + label, exact:true});
+      await remove.waitFor();
+      expect(await remove.locator("..").innerText()).toContain(label);
+      remaining.delete(key);
+      const changed = page.waitForRequest(request => {
+        const url = new URL(request.url());
+        return url.pathname === "/analytics/api/charts" && url.searchParams.get("panel") === "series" && !url.searchParams.has(key);
+      });
+      await remove.click();
+      expect(Object.fromEntries(new URL((await changed).url()).searchParams)).toEqual(Object.fromEntries(remaining));
+      await remove.waitFor({state:"detached"});
+      expect(new URL(page.url()).searchParams.has(key)).toBe(false);
+    }
     await page.goto(share);
     const checkout = page.getByRole("article").filter({has:page.getByRole("heading",{name:"Checkout"})});
     await checkout.getByRole("button",{name:/US/}).click();
