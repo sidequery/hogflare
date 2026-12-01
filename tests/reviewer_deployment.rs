@@ -115,7 +115,12 @@ for line in sys.stdin:
         .spawn()
         .unwrap();
     live(&client, &mut app, &app_url).await;
-    for path in ["/", "/analytics/api/charts", "/replay/api/events"] {
+    for path in [
+        "/",
+        "/analytics/api/charts",
+        "/dashboards",
+        "/replay/api/events",
+    ] {
         let response = client.get(format!("{app_url}{path}")).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
         assert!(response.headers().contains_key("www-authenticate"));

@@ -52,6 +52,7 @@ impl DurableObject for InsightDurableObject {
         }
         let storage = self.state.storage();
         let output = match req.json::<Operation>().await? {
+            Operation::Dashboard(action) => Output::Dashboard(dashboard(&storage.sql(), action)?),
             Operation::Save(record) => {
                 storage
                     .put(&record.id, serde_json::to_string(&record)?)
@@ -80,4 +81,75 @@ impl DurableObject for InsightDurableObject {
         };
         Response::from_json(&output)
     }
+}
+
+fn dashboard(
+    db: &worker::SqlStorage,
+    action: super::dashboards::Action,
+) -> worker::Result<super::dashboards::ResultBody> {
+    use super::dashboards::{page, Action, Dashboard, ResultBody};
+    #[derive(serde::Deserialize)]
+    struct Row {
+        record: String,
+    }
+    db.exec("create table if not exists dashboards (id text primary key, revision integer not null, record text not null)", None)?;
+    // Match the native (UUID version, ID) order. Old v4 IDs have no creation timestamp.
+    db.exec(
+        "create index if not exists dashboards_by_creation on dashboards (substr(id, 15, 1), id)",
+        None,
+    )?;
+    let read = |id: String| -> worker::Result<Option<Dashboard>> {
+        let rows = db
+            .exec(
+                "select record from dashboards where id = ?",
+                vec![id.into()],
+            )?
+            .to_array::<Row>()?;
+        Ok(rows
+            .into_iter()
+            .next()
+            .map(|r| serde_json::from_str(&r.record))
+            .transpose()?)
+    };
+    // Synchronous SQLite statements cannot interleave inside this project DO.
+    Ok(match action {
+        Action::List { cursor, limit } => {
+            let rows = db
+                .exec(
+                    "select record from dashboards
+                     where (substr(id, 15, 1), id) < (substr(?1, 15, 1), ?1)
+                     order by substr(id, 15, 1) desc, id desc limit ?2",
+                    vec![
+                        cursor
+                            .unwrap_or_else(|| uuid::Uuid::max().to_string())
+                            .into(),
+                        ((limit + 1) as i64).into(),
+                    ],
+                )?
+                .to_array::<Row>()?;
+            let boards = rows
+                .into_iter()
+                .map(|r| serde_json::from_str(&r.record))
+                .collect::<serde_json::Result<_>>()?;
+            page(boards, limit)
+        }
+        Action::Open(id) => read(id)?.map_or(ResultBody::Missing, ResultBody::Board),
+        Action::Write(board) => {
+            match read(board.id.clone())? {
+                Some(old) if old.revision.checked_add(1) == Some(board.revision) => {}
+                Some(_) => return Ok(ResultBody::Conflict),
+                None if board.revision == 1 => {}
+                None => return Ok(ResultBody::Missing),
+            }
+            db.exec(
+                "insert or replace into dashboards (id, revision, record) values (?, ?, ?)",
+                vec![
+                    board.id.clone().into(),
+                    i64::from(board.revision).into(),
+                    serde_json::to_string(&board)?.into(),
+                ],
+            )?;
+            ResultBody::Board(board)
+        }
+    })
 }

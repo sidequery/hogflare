@@ -1,4 +1,17 @@
 // Authoring and drill-down controls for the existing analytics view.
+async function requestJson(path, params, options = {}) {
+  const query = params?.toString();
+  const response = await fetch(query ? `${path}?${query}` : path, options);
+  if (response.ok) return response.json();
+  const fallback = response.status === 401 || response.status === 403
+    ? "Sign in with project reviewer access, then retry."
+    : `Request failed (HTTP ${response.status}).`;
+  const body = await response.json().catch(() => ({}));
+  const error = new Error(typeof body.error === "string" ? body.error : fallback);
+  error.status = response.status;
+  throw error;
+}
+
 let openedInsight = null;
 let insightRelativePreset = "";
 
@@ -344,33 +357,33 @@ function appendInsightPoints(svg, series, focus, xAt, yAt) {
   }
 }
 
-async function showInsightContributors({point, breakdown, row} = {}) {
-  const params = paramsFromForm({mode: "overview"});
+async function showInsightContributors({point, breakdown, row, query, label} = {}) {
+  const params = query ? new URLSearchParams(query) : paramsFromForm({mode: "overview"});
   params.set("panel", "contributors");
   if (point) {
     const start = insightBucketDate(point.bucket);
-    const end = insightBucketEnd(start, els.granularity.value);
+    const end = insightBucketEnd(start, params.get("granularity") || "day");
     params.set("bucket_from", start.toISOString());
     params.set("bucket_to", end.toISOString());
   } else if (breakdown?.dimension.startsWith("property:")) {
     params.set("breakdown_property", breakdown.dimension.slice("property:".length));
     params.set("breakdown_value", row.label);
   } else if (breakdown) {
-    const filters = semanticFilters();
+    const filters = JSON.parse(params.get("semantic_filters") || "{}");
     filters[`${breakdown.model}.${breakdown.dimension}`] = [row.label];
     params.set("semantic_filters", JSON.stringify(filters));
   }
   const { body, status, signal } = insightDialog("Contributing people and sessions");
   const subtitle = document.createElement("p");
   subtitle.textContent = point ? point.bucket + " UTC"
-    : breakdown ? breakdown.title + " · " + row.label : insightQueryLabel() + " · " + analyticsDateRangeText();
+    : breakdown ? breakdown.title + " · " + row.label : label || insightQueryLabel() + " · " + analyticsDateRangeText();
   const list = document.createElement("div");
   list.className = "insight-results";
   body.append(subtitle);
   const period = document.createElement("select");
   const start = Date.parse(params.get("date_from"));
   const end = Date.parse(params.get("date_to"));
-  if (insightField("compare_previous") === "true" && end > start) {
+  if (params.get("compare_previous") === "true" && end > start) {
     period.setAttribute("aria-label", "Contribution period");
     period.append(new Option("Current period", "current"), new Option("Previous period", "previous"));
     body.append(period);

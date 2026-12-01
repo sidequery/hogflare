@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
+mod dashboards;
 #[cfg(target_arch = "wasm32")]
 mod durable;
 #[cfg(not(target_arch = "wasm32"))]
@@ -35,6 +36,7 @@ where
     InsightStore: FromRef<S>,
 {
     Router::new()
+        .merge(dashboards::routes())
         .route("/analytics/api/insights", get(list).post(create))
         .route("/analytics/api/insights/:id", get(open))
         .layer(DefaultBodyLimit::max(32 * 1024))
@@ -97,6 +99,7 @@ impl Page {
 
 #[derive(Deserialize, Serialize)]
 enum Operation {
+    Dashboard(dashboards::Action),
     Save(SavedInsight),
     Open(String),
     List {
@@ -108,6 +111,7 @@ enum Operation {
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 enum Output {
+    Dashboard(dashboards::ResultBody),
     One(SavedInsight),
     Page(Page),
     Missing,

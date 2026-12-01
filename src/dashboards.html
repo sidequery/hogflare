@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Dashboards · Hogflare</title>
+  <link rel="stylesheet" href="/static/reviewer.css">
+  <style>
+    .workbench .heading { align-items: center; flex-wrap: wrap }
+    .workbench h1 { font-size: 21px; overflow-wrap: anywhere }
+    .workbench a { color: var(--accent) }
+    .boards, .tiles { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%,320px),1fr)) }
+    .board, .tile { padding: 16px; min-width: 0; overflow-wrap: anywhere }
+    .board { display: grid; gap: 6px; text-decoration: none }
+    a.board:hover { border-color: var(--accent) }
+    .tile { display: flex; flex-direction: column; align-items: flex-start; gap: 8px }
+    .tile h2 a { color: var(--ink); text-decoration: none }
+    .tile h2 a:hover { text-decoration: underline }
+    .tile figure { width: 100%; margin: 0 }
+    .tile svg { display: block; width: 100%; height: 78px; background: linear-gradient(to bottom,#fff,#f7f5fc); border-bottom: 1px solid var(--edge) }
+    .tile figcaption { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted) }
+    .tile .measure { font-size: 25px; font-weight: 650; line-height: 1.2 }
+    .tile .details { font-size: 12px; color: var(--muted) }
+    .tile .explore { margin-top: auto }
+    .tile .breakdowns { width: 100%; display: grid; gap: 4px }
+    .tile .breakdowns button { display:flex; justify-content:space-between; gap:8px; text-align:left }
+    .range { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin: 0 0 18px }
+    .range label, dialog label { display: grid; gap: 4px; font-size: 12px }
+    .workbench .back { display: inline-block; margin-bottom: 8px; font-size: 12px }
+    .insight-dialog { box-sizing: border-box; width: min(520px,calc(100% - 24px)); border: 1px solid #d2d0d7; border-radius: 8px; padding: 18px; max-height: 85dvh; color:var(--workspace-ink); font:14px/1.45 var(--workspace-font) }
+    .insight-dialog::backdrop { background: #201f273d }
+    .insight-dialog header, .insight-list-row, .chosen li { display:flex; justify-content:space-between; align-items:center; gap:6px }
+    .insight-dialog h2 { font-size: 17px; margin: 0 }
+    .insight-dialog form, .insight-results { display:grid; gap:10px; margin-top:14px }
+    .insight-dialog button, .insight-dialog input, .insight-dialog select { font:inherit; padding:5px 8px; border:1px solid #d2d0d7; border-radius:5px; background:white; min-width:0 }
+    .insight-dialog button { cursor:pointer }
+    .insight-dialog [role=status]:empty { display:none }
+    .insight-dialog a { color:#6252ae }
+    .chosen { display:grid; gap:4px; padding:0; margin:0 }
+    .chosen li { padding:4px 0; border-bottom:1px solid #e1dfe5 }
+    .chosen li span { margin-right:auto; overflow-wrap:anywhere }
+    .insight-list-row { border-bottom:1px solid #e1dfe5; padding:6px 0; overflow-wrap:anywhere }
+  </style>
+</head>
+<body>
+<!-- reviewer-navigation -->
+<main class="workbench">
+  <a id="back" class="back" href="/dashboards" hidden>All dashboards</a>
+  <header class="heading"><h1 id="title">Dashboards</h1><button id="edit" class="primary" type="button" hidden>New dashboard</button></header>
+  <form id="range" class="range" hidden>
+    <label>From (UTC)<input required type="date" name="from"></label>
+    <label>Through (UTC)<input required type="date" name="through"></label>
+    <button type="submit">Apply range</button>
+  </form>
+  <p id="notice" class="notice" role="status"></p>
+  <div id="content" class="boards"></div>
+  <button id="more" type="button" hidden>Load more dashboards</button>
+</main>
+<script src="/static/insights-ui.js"></script>
+<script>
+  const api = "/analytics/api/dashboards";
+  const insightApi = "/analytics/api/insights";
+  const params = new URLSearchParams(location.search);
+  const boardId = params.get("id");
+  const content = document.getElementById("content");
+  const notice = document.getElementById("notice");
+  const edit = document.getElementById("edit");
+  const range = document.getElementById("range");
+  const more = document.getElementById("more");
+  let board, cursor, loading, appliedBounds;
+  const day = 86400000;
+  function el(tag, text, cls) {
+    const element = document.createElement(tag);
+    if (text != null) element.textContent = text;
+    if (cls) element.className = cls;
+    return element;
+  }
+  function link(text, href, cls) {
+    const anchor = el("a", text, cls);
+    anchor.href = href;
+    return anchor;
+  }
+  function boardUrl(id) { return "/dashboards?" + new URLSearchParams({id}); }
+  function isoDay(date) { return date.toISOString().slice(0,10); }
+  async function list() {
+    more.disabled = true;
+    try {
+      const page = await requestJson(api, cursor ? new URLSearchParams({cursor}) : null);
+      for (const item of page.dashboards) {
+        const card = link("", boardUrl(item.id), "board surface");
+        card.append(el("h2",item.name), el("small", item.tiles.length + (item.tiles.length === 1 ? " insight" : " insights")));
+        content.append(card);
+      }
+      cursor = page.next_cursor;
+      more.hidden = !cursor;
+      notice.textContent = content.children.length ? "" : "No dashboards yet.";
+    } catch (error) { notice.textContent = error.message; more.hidden = false; }
+    finally { more.disabled = false; }
+  }
+  async function editBoard() {
+    const {dialog, body, status, signal} = insightDialog(board ? "Edit dashboard" : "New dashboard");
+    const form = el("form");
+    const name = insightTextField(form, "Dashboard name", "name", board?.name || "");
+    name.maxLength = 120;
+    name.required = true;
+    const select = el("select");
+    const picker = el("label", "Saved insight");
+    picker.append(select);
+    const chosen = el("ol", null, "chosen");
+    const ids = [...(board?.tiles || [])];
+    const labels = new Map();
+    const add = insightButton("Add insight", () => { ids.push(select.value); render(); });
+    const save = insightSubmit(form, "Save dashboard");
+    form.insertBefore(picker, save);
+    form.insertBefore(add, save);
+    form.insertBefore(chosen, save);
+    body.append(form);
+    function render() {
+      chosen.replaceChildren();
+      for (const [index, id] of ids.entries()) {
+        const name = labels.get(id) || id;
+        const row = el("li");
+        row.append(el("span", name));
+        for (const [text, delta] of [["Up",-1],["Down",1]]) {
+          const to = index + delta;
+          const button = insightButton(text, () => { [ids[index], ids[to]] = [ids[to], ids[index]]; render(); });
+          button.disabled = to < 0 || to >= ids.length;
+          button.setAttribute("aria-label", "Move " + name + " " + text.toLowerCase());
+          row.append(button);
+        }
+        const remove = insightButton("Remove", () => { ids.splice(index,1); render(); });
+        remove.setAttribute("aria-label", "Remove " + name);
+        row.append(remove);
+        chosen.append(row);
+      }
+      select.replaceChildren();
+      for (const [id, label] of labels) if (!ids.includes(id)) select.add(new Option(label, id));
+      select.disabled = !select.options.length;
+      add.disabled = select.disabled || ids.length >= 32;
+    }
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (save.disabled || !name.value.trim()) return;
+      save.disabled = true;
+      try {
+        const saved = await requestJson(board ? api+"/"+board.id : api, null, {
+          method: board ? "PUT" : "POST", signal, headers: {"Content-Type":"application/json"},
+          body: JSON.stringify({name:name.value.trim(), tiles:ids, revision:board?.revision})
+        });
+        if (board) { board = saved; dialog.close(); renderBoard(); }
+        else location.assign(boardUrl(saved.id));
+      } catch (error) {
+        if (signal.aborted) return;
+        status.textContent = error.message;
+        if (error.status === 409) {
+          body.append(insightButton("Reload dashboard", () => location.reload()));
+        } else save.disabled = false;
+      }
+    });
+    render();
+    name.focus();
+    try {
+      let next;
+      do {
+        const q = new URLSearchParams({limit:"100"});
+        if (next) q.set("cursor",next);
+        const page = await requestJson(insightApi,q,{signal});
+        for (const item of page.insights) labels.set(item.id,item.name);
+        next = page.next_cursor;
+        render();
+      } while (next);
+      if (!labels.size) status.append("Save an insight in ", link("Product analytics","/analytics"), " to add a tile.");
+    } catch (error) { if (!signal.aborted) status.textContent = error.message; }
+  }
+  function chart(series, focus) {
+    const figure = el("figure");
+    const svg = document.createElementNS("http://www.w3.org/2000/svg","svg");
+    const times = series.map(p => insightBucketDate(p.bucket).getTime());
+    const max = series.reduce((highest,p) => Math.max(highest,p.focused_value,p.previous_value || 0),1);
+    const x = i => 3 + 294 * (times.length === 1 ? .5 : (times[i]-times[0])/(times.at(-1)-times[0]));
+    const y = value => 72 - 65 * value/max;
+    svg.setAttribute("viewBox","0 0 300 78");
+    svg.setAttribute("preserveAspectRatio","none");
+    svg.setAttribute("role","img");
+    svg.setAttribute("aria-label", focus.metric_label + " trend by " + focus.granularity);
+    for (const [field,color] of [["previous_value","#9993a8"],["focused_value","#7962c3"]]) {
+      const points = series.flatMap((p,i) => p[field] == null ? [] : [[x(i),y(p[field])]]);
+      if (!points.length) continue;
+      const shape = document.createElementNS(svg.namespaceURI,points.length === 1 ? "circle":"polyline");
+      if (points.length === 1) {
+        shape.setAttribute("cx",points[0][0]); shape.setAttribute("cy",points[0][1]);
+        shape.setAttribute("r","2"); shape.setAttribute("fill",color);
+      } else {
+        shape.setAttribute("points",points.map(p => p.join(",")).join(" "));
+        shape.setAttribute("fill","none");
+      }
+      shape.setAttribute("stroke",color);
+      shape.setAttribute("stroke-width","2");
+      if (field === "previous_value") shape.setAttribute("stroke-dasharray","4 3");
+      svg.append(shape);
+    }
+    const dates = el("figcaption");
+    dates.append(el("span",series[0].bucket),el("span",series.at(-1).bucket));
+    figure.append(svg, dates);
+    return figure;
+  }
+  async function fillTile(tile, id, bounds, signal) {
+    const saved = await requestJson(insightApi+"/"+id, null, {signal});
+    const query = new URLSearchParams(saved.query);
+    query.delete("date_preset");
+    for (const [key, value] of Object.entries(bounds)) query.set(key,value);
+    const heading = el("h2");
+    heading.append(link(saved.name,"/analytics?"+query));
+    tile.replaceChildren(heading);
+    const panel = name => {
+      const q = new URLSearchParams(query); q.set("panel",name);
+      return requestJson("/analytics/api/charts",q,{signal});
+    };
+    const [totals, trend, byDimension] = await Promise.all([
+      panel("summary"), panel("series"), query.has("breakdown_property") || query.has("dimension") ? panel("focus_breakdown") : null
+    ]);
+    const metric = totals.summary.find(m => m.semantic_ref === trend.focus.metric);
+    tile.append(el("small", [saved.query.event_name,trend.focus.metric_label].filter(Boolean).join(" · ")));
+    if (metric) {
+      tile.append(el("strong",metric.display_value, "measure"));
+      if (metric.previous_value != null) tile.append(el("span","Previous period · "+insightMeasure(metric.previous_value,trend.focus.metric),"details"));
+    }
+    if (trend.series.length) tile.append(chart(trend.series, trend.focus));
+    else tile.append(el("p","No activity in this period.","muted"));
+    for (const breakdown of byDimension?.breakdowns || []) {
+      const group = el("div",null,"breakdowns");
+      group.append(el("small",breakdown.title));
+      for (const row of breakdown.rows) {
+        const btn = insightButton(row.label,() => showInsightContributors({query,breakdown,row}));
+        btn.disabled = Boolean(row.is_other);
+        btn.append(el("strong",insightMeasure(row.value,breakdown.metric)));
+        group.append(btn);
+      }
+      tile.append(group);
+    }
+    const explore = insightButton("Explore contributors", () => showInsightContributors({query,label:saved.name}));
+    explore.classList.add("explore");
+    tile.append(explore);
+  }
+  function renderBoard() {
+    loading?.abort();
+    loading = new AbortController();
+    const signal = loading.signal;
+    if (!appliedBounds) return;
+    const bounds = appliedBounds;
+    document.getElementById("title").textContent = board.name;
+    document.title = board.name+" · Dashboards · Hogflare";
+    notice.textContent = board.tiles.length ? "" : "This dashboard has no tiles. Edit it to add a saved insight.";
+    content.className = "tiles";
+    content.replaceChildren();
+    const queue = board.tiles.map(id => {
+      const tile = el("article", "Loading insight…", "tile surface"); content.append(tile); return {tile,id};
+    });
+    async function loadTiles() {
+      while (queue.length && !signal.aborted) {
+        const {tile,id} = queue.shift();
+        try { await fillTile(tile,id,bounds,signal); }
+        catch (error) {
+          if (signal.aborted) return;
+          if (!tile.querySelector("h2")) tile.replaceChildren(el("h2","Insight unavailable"));
+          tile.append(el("p",error.message), insightButton("Retry", renderBoard));
+        }
+      }
+    }
+    for (let i=0; i<3; i++) loadTiles();
+  }
+  function applyBounds() {
+    const from = range.elements.from.value;
+    const through = range.elements.through.value;
+    appliedBounds = {date_from: new Date(from+"T00:00:00Z").toISOString(),
+      date_to: new Date(Date.parse(through+"T00:00:00Z")+day).toISOString()};
+    renderBoard();
+  }
+  async function boot() {
+    if (!boardId) { edit.hidden = false; await list(); return; }
+    document.getElementById("back").hidden = false;
+    try {
+      board = await requestJson(api+"/"+encodeURIComponent(boardId));
+      const now = new Date();
+      range.elements.from.value = params.get("from") || isoDay(new Date(now.getTime()-6*day));
+      range.elements.through.value = params.get("through") || isoDay(now);
+      edit.textContent = "Edit dashboard";
+      edit.hidden = range.hidden = false;
+      if (!range.checkValidity() || range.elements.from.value > range.elements.through.value) {
+        notice.textContent = "Choose a valid date range."; return;
+      }
+      applyBounds();
+    } catch (error) { notice.textContent = error.message; }
+  }
+  range.addEventListener("submit", event => {
+    event.preventDefault();
+    if (range.elements.from.value > range.elements.through.value) { notice.textContent = "From must be on or before Through."; return; }
+    params.set("from",range.elements.from.value); params.set("through",range.elements.through.value);
+    history.replaceState(null,"","/dashboards?"+params); applyBounds();
+  });
+  edit.onclick = editBoard;
+  more.onclick = list;
+  boot();
+</script>
+</body>
+</html>

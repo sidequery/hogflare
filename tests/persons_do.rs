@@ -203,6 +203,31 @@ async fn worker_persists_identity_insights_and_flag_revisions(
         .json()
         .await?;
     let id = saved["id"].as_str().ok_or("insight missing its ID")?;
+    let dashboard: Value = reviewer(client.post(format!("{base_url}/analytics/api/dashboards")))
+        .json(&json!({"name": "Sales", "tiles": [id]}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let board_id = dashboard["id"].as_str().ok_or("dashboard missing its ID")?;
+    let recent: Value = reviewer(client.post(format!("{base_url}/analytics/api/dashboards")))
+        .json(&json!({"name":"Recent dashboard","tiles":[id]}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let board_url = format!("{base_url}/analytics/api/dashboards/{board_id}");
+    let edit = || {
+        reviewer(client.put(&board_url))
+            .json(&json!({"name": "Sales this week", "tiles": [id], "revision": 1}))
+            .send()
+    };
+    let (first, second) = tokio::join!(edit(), edit());
+    let mut statuses = [first?.status().as_u16(), second?.status().as_u16()];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 409]);
     let flags = json!([{"key": "worker-checkout", "active": true, "rollout_percentage": 100}]);
     let revision: Value = reviewer(client.put(format!("{base_url}/feature-flags/api/config")))
         .json(&json!({"expected_revision":0,"configuration":flags}))
@@ -226,6 +251,36 @@ async fn worker_persists_identity_insights_and_flag_revisions(
         .json()
         .await?;
     assert_eq!(reopened, saved);
+    let board: Value =
+        reviewer(client.get(format!("{base_url}/analytics/api/dashboards/{board_id}")))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+    assert_eq!(board["tiles"], json!([id]));
+    assert_eq!(board["revision"], 2);
+    let dashboards_url = format!("{base_url}/analytics/api/dashboards");
+    let boards: Value = reviewer(client.get(&dashboards_url))
+        .query(&[("limit", "1")])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(boards["dashboards"], json!([recent]));
+    let cursor = boards["next_cursor"]
+        .as_str()
+        .ok_or("missing dashboard cursor")?;
+    let next: Value = reviewer(client.get(&dashboards_url))
+        .query(&[("cursor", cursor), ("limit", "1")])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(next["dashboards"], json!([board]));
+    assert!(next["next_cursor"].is_null());
     let list: Value = reviewer(client.get(format!("{base_url}/analytics/api/insights")))
         .send()
         .await?
