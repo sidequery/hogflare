@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
 
 import json
+import os
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import duckdb
 import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from issue_queries import query_issues
+from issue_sourcemaps import upload_query
 
 
 def model_sql(name: str) -> str:
@@ -231,7 +239,62 @@ def main() -> None:
         (2, "phc_project_b", "shared-fingerprint", "active", 1, 1, 1),
     ], issues
 
-    print("error model identity, session, isolation, trusted status, and top-frame checks passed")
+    now = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=1)
+    project = "phc_project_a"
+    changes = [
+        ("occ-1", "Order 541 failed", "app.123abcde.js", now),
+        ("occ-2", "Order 923 failed", "app.deadbeef.js", now - timedelta(days=9)),
+    ]
+    for uuid, message, filename, timestamp in changes:
+        props = {
+            "$session_id": "checkout-session",
+            "$release": "checkout-12",
+            "$exception_list": [{
+                "type": "TypeError", "value": message,
+                "stacktrace": {"frames": [
+                    {"function": "checkout", "filename": filename, "in_app": True, "lineno": 1, "colno": 2},
+                    {"function": "runtime", "filename": "runtime.js", "lineno": 99},
+                ]},
+            }],
+        }
+        row = (uuid, 1, "posthog", "$exception", "user-a", None, timestamp, timestamp,
+               json.dumps(props), None, None, None, None, None, None, project)
+        # SDK retry of exactly the same occurrence.
+        connection.executemany("insert into events values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [row, row])
+    connection.execute("""
+        insert into events (uuid, team_id, source, event, distinct_id, created_at, timestamp, properties, api_key)
+        values ('old-status', 1, 'hogflare', '$error_issue_status', 'admin', ?, ?, ?, ?)
+    """, [now, now, json.dumps({"fingerprint": "TypeError|Order 541 failed|runtime|runtime.js|99", "status": "ignored"}), project])
+
+    def query(**fields):
+        return query_issues(connection, model_sql("error_events"), model_sql("error_issues"),
+                            {"api_key": project, "team_id": 1, **fields})
+
+    inbox = query(view="inbox", search="Order", status="ignored", sort="change")
+    assert len(inbox["issues"]) == 1, inbox
+    issue = inbox["issues"][0]
+    assert (issue["affected_users"], issue["event_count"], issue["recent_count"], issue["previous_count"]) == (1, 2, 1, 1), issue
+    assert issue["issue_fingerprint"].startswith("hf2-")
+    assert query(view="inbox", search="Order", status="active")["issues"] == []
+    with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"HOGFLARE_SOURCEMAPS_DIR": directory}):
+        uploaded = upload_query({
+            "api_key": project, "release": "checkout-12", "filename": "app.123abcde.js",
+            "source_map": {"version": 3, "sources": ["Checkout.ts"], "names": ["submitOrder"],
+                           "sourcesContent": ["submitOrder()"], "mappings": "AAAAA"},
+        })
+        assert "error" not in uploaded, uploaded
+        page = query(view="occurrences", fingerprint=issue["issue_fingerprint"], limit=1)
+        assert page["next_offset"] == 1
+        occurrence = page["occurrences"][0]
+        assert occurrence["uuid"] == "occ-1" and occurrence["session_id"] == "checkout-session", occurrence
+        assert occurrence["event_time"] == now.replace(tzinfo=timezone.utc).isoformat()
+        original = occurrence["exceptions"][0]["stacktrace"]["frames"][0]["original"]
+        assert (original["filename"], original["lineno"], original["function"]) == ("Checkout.ts", 1, "submitOrder"), original
+        other = query(view="occurrences", fingerprint=issue["issue_fingerprint"], occurrence="occ-2")["occurrences"][0]
+        assert "original" not in other["exceptions"][0]["stacktrace"]["frames"][0]
+        assert query(view="occurrences", fingerprint=issue["issue_fingerprint"], occurrence="exception-b")["occurrences"] == []
+
+    print("error grouping, stable status migration, deduplication, inbox, occurrence and release-linked stack checks passed")
 
 
 if __name__ == "__main__":

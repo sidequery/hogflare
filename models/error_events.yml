@@ -89,6 +89,11 @@ models:
             json_extract_string(properties, '$.level'),
             'error'
           ) as exception_level,
+          coalesce(
+            list_last(list_filter(json_extract(properties, '$.$exception_list[0].stacktrace.frames[*]'),
+              frame -> try_cast(json_extract_string(frame, '$.in_app') as boolean) is true)),
+            json_extract(properties, '$.$exception_list[0].stacktrace.frames[#-1]')
+          ) as grouping_frame,
           json_extract_string(properties, '$.$exception_fingerprint') as explicit_fingerprint,
           json_extract_string(properties, '$.$exception_list[0].type') as exception_type,
           json_extract_string(properties, '$.$exception_list[0].value') as exception_value,
@@ -101,8 +106,16 @@ models:
           try_cast(json_extract_string(properties, '$.$exception_list[0].stacktrace.frames[#-1].lineno') as bigint) as top_frame_lineno,
           try_cast(json_extract_string(properties, '$.$exception_list[0].stacktrace.frames[#-1].colno') as bigint) as top_frame_colno,
           json_extract(properties, '$.$exception_list') as exception_list,
+          coalesce(json_extract_string(properties, '$.$exception_release'), json_extract_string(properties, '$.$release'),
+            json_extract_string(properties, '$.$app_version'), json_extract_string(properties, '$.release'),
+            json_extract_string(properties, '$.$version')) as release,
           json_extract(properties, '$.$exception_steps') as exception_steps
-        from {{ events_table }} as event_source
+        from (
+          select * from {{ events_table }}
+          qualify uuid is null or row_number() over (
+            partition by team_id, api_key, uuid order by created_at, timestamp
+          ) = 1
+        ) as event_source
         left join identity_map
           on event_source.team_id is not distinct from identity_map.identity_team_id
           and event_source.api_key is not distinct from identity_map.identity_api_key
@@ -114,17 +127,15 @@ models:
           *,
           coalesce(
             explicit_fingerprint,
-            concat(
+            concat('hf2-', sha256(concat_ws('|',
               coalesce(exception_type, 'Error'),
-              '|',
-              coalesce(exception_value, ''),
-              '|',
-              coalesce(top_frame_function, ''),
-              '|',
-              coalesce(top_frame_filename, ''),
-              '|',
-              coalesce(cast(top_frame_lineno as varchar), '')
-            )
+              regexp_replace(lower(coalesce(exception_value, '')), '[0-9a-f]{8}-[0-9a-f-]{27,}|0x[0-9a-f]+|[0-9]+', '#', 'g'),
+              coalesce(json_extract_string(grouping_frame, '$.function'), ''),
+              regexp_replace(regexp_extract(split_part(coalesce(
+                json_extract_string(grouping_frame, '$.filename'),
+                json_extract_string(grouping_frame, '$.abs_path'), ''), '?', 1),
+                '[^/]+$'), '[.-][a-fA-F0-9]{8,64}([.])', '\1', 'g')
+            )))
           ) as issue_fingerprint
         from source
       )
@@ -163,6 +174,8 @@ models:
       - name: exception_type
         type: categorical
       - name: exception_value
+        type: categorical
+      - name: release
         type: categorical
       - name: exception_level
         type: categorical

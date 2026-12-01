@@ -1,9 +1,9 @@
 metrics:
   - name: identification_rate
     type: ratio
-    numerator: events.known_persons
+    numerator: events.identified_users
     denominator: events.unique_users
-    description: Share of active actors that have a resolved Hogflare person id.
+    description: Share of unique active people with an identified product event in the period.
 
   - name: pageviews_per_session
     type: ratio
@@ -26,26 +26,26 @@ metrics:
   - name: day_1_retention_rate
     type: ratio
     numerator: first_event_retention.day_1_retained_users
-    denominator: first_event_retention.cohort_users
+    denominator: first_event_retention.day_1_eligible_users
     description: Share of first-event cohort users active one day later.
 
   - name: day_7_retention_rate
     type: ratio
     numerator: first_event_retention.day_7_retained_users
-    denominator: first_event_retention.cohort_users
+    denominator: first_event_retention.day_7_eligible_users
     description: Share of first-event cohort users active seven days later.
 
   - name: day_30_retention_rate
     type: ratio
     numerator: first_event_retention.day_30_retained_users
-    denominator: first_event_retention.cohort_users
+    denominator: first_event_retention.day_30_eligible_users
     description: Share of first-event cohort users active thirty days later.
 
   - name: bounce_rate
     type: ratio
     numerator: sessions.bounced_sessions
     denominator: sessions.session_count
-    description: Share of real PostHog SDK sessions with one or fewer pageviews.
+    description: Share of SDK sessions with exactly one pageview, no autocapture and a duration under ten seconds.
 
   - name: engagement_rate
     type: ratio
