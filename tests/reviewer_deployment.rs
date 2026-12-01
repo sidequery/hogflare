@@ -174,7 +174,7 @@ for line in sys.stdin:
     for name in ["Paid checkouts", "Other insight"] {
         let record: Value = reviewer(client.post(&insights))
             .json(
-                &json!({"name": name, "query": {"date_preset": "7d", "event_name": "checkout",
+                &json!({"name": name, "query": {"date_preset": "7d", "granularity": "hour", "event_name": "checkout",
                 "property_key":"plan", "property_value":"paid"}}),
             )
             .send()
@@ -208,6 +208,29 @@ for line in sys.stdin:
         assert_eq!(status(call(url).send().await.unwrap()), 401);
     }
     assert_eq!(status(client.get(&results).send().await.unwrap()), 401);
+    let duplicate = format!("{results}?date_from=2025-01-01&date_from=2025-01-02");
+    for (request, expected) in [(client.get(&duplicate), 401), (call(&duplicate), 400)] {
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status().as_u16(), expected);
+        assert_eq!(response.headers()["cache-control"], "private, no-store");
+        assert!(response.json::<Value>().await.unwrap()["error"].is_string());
+    }
+    // An off-hour start and an exclusive aligned end intersect exactly 100,000 hourly buckets.
+    // The fixture accepts all ranges, so a 400 proves the guard ran before warehouse forwarding.
+    for (end, expected) in [("2011-05-29T16:00:00Z", 200), ("2011-05-29T16:00:01Z", 400)] {
+        let response = call(&results)
+            .query(&[("date_from", "2000-01-01T00:45:00Z"), ("date_to", end)])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), expected);
+        if expected == 400 {
+            assert!(response.json::<Value>().await.unwrap()["error"]
+                .as_str()
+                .unwrap()
+                .contains("100,000"));
+        }
+    }
     assert_eq!(
         status(
             client

@@ -69,6 +69,8 @@ def create_warehouse(path):
         insert into events (uuid,team_id,api_key,distinct_id,event,created_at)
         values (null,1,'a','member','legacy','2025-03-01'),
                (null,1,'a','member','legacy','2025-03-01'),
+               ('active',1,'a','member','checkout','2025-02-01 10:00'),
+               ('system',1,'a','member','$snapshot','2025-02-01 18:00'),
                ('fresh',1,'a','today','signup',current_date)
     """)
     connection.execute("""
@@ -125,13 +127,26 @@ class AnalyticsTests(unittest.TestCase):
     def test_callable_insight_limits_breakdown_and_freshness_to_saved_filters(self):
         query = dict(panel="saved_result", dimension="events.event_type", compare_previous=True,
                      semantic_filters=json.dumps({"events.event_type": ["signup"]}))
-        result = self.charts(**query)
+        with patch.object(self.runner, "_rows", wraps=self.runner._rows) as rows:
+            result = self.charts(**query)
+        # Both periods query their selected metric without collecting the reviewer's context metrics.
+        self.assertTrue(all(call.kwargs["metrics"] == ["events.capture_events"] for call in rows.call_args_list))
         self.assertEqual([p["focused_value"] for p in result["series"]], [0, 0, 2])
         self.assertEqual([p["previous_value"] for p in result["series"]], [0, 1, 0])
         self.assertEqual(result["latest_matching_at"], "2025-01-04T12:03:00+00:00")
         self.assertEqual([r["label"] for r in result["breakdowns"][0]["rows"]], ["signup"])
         empty = self.charts(**query, event_name="never")
         self.assertIsNone(empty["latest_matching_at"])
+
+    def test_callable_freshness_uses_contributors_to_selected_metric(self):
+        for metric in ["events.capture_events", "events.unique_users"]:
+            query = {"panel": "saved_result", "metric": metric, "date_from": "2025-02-01", "date_to": "2025-02-02"}
+            mixed = self.runner.run(query)
+            self.assertEqual(mixed["series"][0]["focused_value"], 1)
+            self.assertEqual(mixed["latest_matching_at"], "2025-02-01T10:00:00+00:00")
+            system_only = self.runner.run({**query, "event_name": "$snapshot"})
+            self.assertEqual(system_only["series"][0]["focused_value"], 0)
+            self.assertIsNone(system_only["latest_matching_at"])
 
     def test_zoned_warehouse_hourly_series(self):
         rows = self.runner.run(

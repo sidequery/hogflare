@@ -723,11 +723,16 @@ class SidemanticAnalytics:
         response = self._current_result(query, metric, dimension, granularity)
         if query.get("panel") == "saved_result":
             model = metric["model"]
-            source = self.layer.graph.models[model].sql
+            semantic_model = self.layer.graph.models[model]
+            measure = semantic_model.get_metric(metric["metric"])
             filters = self._filters_for(model, query)
+            filters.extend(f"({predicate})" for predicate in measure.filters or [])
+            if measure.sql:
+                # Count-distinct and average both exclude null inputs.
+                filters.append(f"({measure.sql}) is not null")
             where = " where " + " and ".join(filters) if filters else ""
             latest = self.layer.adapter.raw_connection.execute(
-                f"select max({TIME_DIMENSIONS[model]}) from ({source}) as {model}{where}"
+                f"select max({TIME_DIMENSIONS[model]}) from ({semantic_model.sql}) as {model}{where}"
             ).fetchone()[0]
             response["latest_matching_at"] = latest.replace(tzinfo=timezone.utc).isoformat() if latest else None
         if property_name:
@@ -742,9 +747,7 @@ class SidemanticAnalytics:
         if query.get("compare_previous") and start and end and compare_panels:
             self._configure_sources(query, offset=end - start)
             for panel in compare_panels:
-                previous = self._current_result({**query, "panel": panel}, metric, dimension, granularity)[
-                    panel
-                ]
+                previous = self._current_result(query, metric, dimension, granularity, panel=panel)[panel]
                 if panel == "summary":
                     lookup = {row["semantic_ref"]: row["value"] for row in previous}
                     for row in response["summary"]:
@@ -819,9 +822,9 @@ class SidemanticAnalytics:
             self.layer.graph, dialect="duckdb", preagg_schema=self.config.preagg_schema
         )
 
-    def _current_result(self, query, metric, dimension, granularity):
+    def _current_result(self, query, metric, dimension, granularity, *, panel=None):
         filters = {model: self._filters_for(model, query) for model in TIME_DIMENSIONS}
-        panel = clean(query.get("panel"))
+        panel = panel or clean(query.get("panel"))
         response = self._empty_response(metric, dimension, granularity)
         if panel == "contributors":
             return {**response, **self._contributors(query, metric, filters[metric["model"]])}

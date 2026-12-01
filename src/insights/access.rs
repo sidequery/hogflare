@@ -1,11 +1,11 @@
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, RawQuery, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
-use chrono::{DateTime, Duration, Months, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration, Months, NaiveDate, Utc};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -127,6 +127,17 @@ fn instant(value: &str) -> Result<DateTime<Utc>, &'static str> {
         .map_err(|_| "Use YYYY-MM-DD or RFC 3339 dates.")
 }
 
+// Match the UTC hour, day, Monday-based week and calendar month in series_points.
+fn bucket_number(time: DateTime<Utc>, grain: &str) -> i64 {
+    let day = i64::from(time.num_days_from_ce());
+    match grain.trim() {
+        "hour" => time.timestamp().div_euclid(3600),
+        "week" => (day - 1).div_euclid(7),
+        "month" => i64::from(time.year()) * 12 + i64::from(time.month0()),
+        _ => day,
+    }
+}
+
 fn chart_query(
     record: &SavedInsight,
     project: &str,
@@ -171,8 +182,16 @@ fn chart_query(
         .as_deref()
         .map(instant)
         .transpose()?;
-    if matches!((from, to), (Some(start), Some(end)) if start >= end) {
-        return Err("date_from must be before date_to.");
+    if let (Some(start), Some(end)) = (from, to) {
+        if start >= end {
+            return Err("date_from must be before date_to.");
+        }
+        const MAX_BUCKETS: i64 = 100_000;
+        let grain = query.granularity.as_deref().unwrap_or("day");
+        let last_included = end - Duration::nanoseconds(1);
+        if bucket_number(last_included, grain) - bucket_number(start, grain) >= MAX_BUCKETS {
+            return Err("The date range exceeds 100,000 buckets at the saved granularity.");
+        }
     }
     query.date_from = from.map(|date| date.to_rfc3339());
     query.date_to = to.map(|date| date.to_rfc3339());
@@ -184,11 +203,11 @@ fn chart_query(
 #[cfg_attr(target_arch = "wasm32", worker::send)]
 async fn results_handler(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    id: Option<Path<String>>,
     headers: HeaderMap,
-    Query(dates): Query<Dates>,
+    RawQuery(raw_query): RawQuery,
 ) -> Response {
-    let mut response = run(state, id, headers, dates).await;
+    let mut response = run(state, id, headers, raw_query.as_deref()).await;
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
@@ -196,7 +215,12 @@ async fn results_handler(
     response
 }
 
-async fn run(state: AppState, id: String, headers: HeaderMap, dates: Dates) -> Response {
+async fn run(
+    state: AppState,
+    id: Option<Path<String>>,
+    headers: HeaderMap,
+    raw_query: Option<&str>,
+) -> Response {
     let unauthorized = || {
         error(
             StatusCode::UNAUTHORIZED,
@@ -212,7 +236,7 @@ async fn run(state: AppState, id: String, headers: HeaderMap, dates: Dates) -> R
     else {
         return unauthorized();
     };
-    let Some(id) = parse_id(&id) else {
+    let Some(id) = id.and_then(|Path(value)| parse_id(&value)) else {
         return unauthorized();
     };
     let Some(project) = state.reviewer.project() else {
@@ -233,6 +257,13 @@ async fn run(state: AppState, id: String, headers: HeaderMap, dates: Dates) -> R
     if !bool::from(expected.as_bytes().ct_eq(supplied.as_bytes())) {
         return unauthorized();
     }
+    let dates: Dates = match serde_urlencoded::from_str(raw_query.unwrap_or_default()) {
+        Ok(dates) => dates,
+        Err(_) => return error(
+            StatusCode::BAD_REQUEST,
+            "Supply date_from and date_to at most once each. Only date overrides are supported.",
+        ),
+    };
     let record = match state.insights.execute(project, Operation::Open(id)).await {
         Ok(Output::One(record)) => record,
         _ => return unavailable(),
