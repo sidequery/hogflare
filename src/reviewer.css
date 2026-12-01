@@ -5,7 +5,6 @@
   --workspace-ink: #292824;
   --workspace-muted: #67665f;
   --workspace-width: 204px;
-  --workspace-header: 41px;
   --workspace-font: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 body {
@@ -17,12 +16,10 @@ body {
 }
 body.workspace-compact { --workspace-width: 62px; }
 .workspace-symbols { position: absolute; pointer-events: none; }
-.workspace-nav, .workspace-path {
+.workspace-nav {
   box-sizing: border-box;
   font: 500 13px/1.45 var(--workspace-font);
   color: var(--workspace-ink);
-}
-.workspace-nav {
   position: fixed;
   inset: 0 auto 0 0;
   z-index: 35;
@@ -90,18 +87,6 @@ body.workspace-compact { --workspace-width: 62px; }
   font-size: 12px;
   color: var(--workspace-muted);
 }
-.workspace-path {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: var(--workspace-header);
-  padding-inline: clamp(16px, 2.2vw, 32px);
-  border-bottom: 1px solid var(--workspace-edge);
-  background: #faf9f7;
-  color: var(--workspace-muted);
-  font-size: 12px;
-}
-.workspace-path strong { color: #3d3a36; font-weight: 560; }
 .workspace-nav :focus-visible { outline: 2px solid #7462bd; outline-offset: -2px; }
 .workspace-compact .workspace-nav span { display: none; }
 .workspace-compact .workspace-brand, .workspace-compact .workspace-group a,
@@ -109,7 +94,7 @@ body.workspace-compact { --workspace-width: 62px; }
 .workspace-compact .workspace-collapse svg { transform: rotate(180deg); }
 
 @media (min-width: 1181px) {
-  .app { height: calc(100dvh - var(--workspace-header)); }
+  .app { height: 100dvh; }
 }
 @media (min-width: 761px) and (max-width: 1260px) {
   body { --workspace-width: 62px; }
@@ -135,7 +120,7 @@ body.workspace-compact { --workspace-width: 62px; }
   .workspace-group { display: flex; margin-left: auto; padding: 0; gap: 4px; }
   .workspace-group a { width: 37px; height: 37px; justify-content: center; padding: 0; }
   .workspace-group a span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
-  .workspace-collapse, .workspace-explore, .workspace-path { display: none; }
+  .workspace-collapse, .workspace-explore { display: none; }
 }
 
 /* Tables, controls and detail panels shared by errors and feature flags. */

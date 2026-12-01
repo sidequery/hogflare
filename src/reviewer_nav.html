@@ -30,9 +30,6 @@
     <span>Collapse sidebar</span>
   </button>
 </nav>
-<div class="workspace-path" aria-label="Product location">
-  <span>Workspace</span><span aria-hidden="true">/</span><strong id="workspaceLocation"></strong>
-</div>
 <script>
   (() => {
     const nav = document.querySelector(".workspace-nav");
@@ -54,7 +51,6 @@
       for (const link of nav.querySelectorAll("[data-view]")) {
         if (link.dataset.view === view) {
           link.setAttribute("aria-current", "page");
-          document.getElementById("workspaceLocation").textContent = link.textContent.trim();
         } else {
           link.removeAttribute("aria-current");
         }
