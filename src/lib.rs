@@ -15,6 +15,7 @@ pub mod models;
 pub mod persons;
 pub mod pipeline;
 pub mod product_analytics;
+mod releases;
 pub mod replay;
 pub mod reviewer;
 mod sourcemaps;
@@ -633,6 +634,7 @@ fn router(state: AppState) -> Router {
         .merge(flag_control::routes())
         .merge(issues::routes())
         .merge(ai_activity::routes())
+        .merge(releases::routes())
         .merge(sourcemaps::routes())
         .merge(lifecycle::routes())
         .route("/", get(app_ui))

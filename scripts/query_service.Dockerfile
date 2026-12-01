@@ -15,7 +15,7 @@ COPY scripts/*.py scripts/
 COPY models models
 ENV HOGFLARE_APP_DIR=/app HOGFLARE_QUERY_ADDR=0.0.0.0:4871 HOGFLARE_ANALYTICS_PYTHON=/opt/analytics/bin/python \
     HOGFLARE_ANALYTICS_PREAGG_DATABASE=/data/analytics.duckdb HOGFLARE_SOURCEMAPS_DIR=/data/sourcemaps \
-    UV_CACHE_DIR=/opt/uv-cache UV_PYTHON_DOWNLOADS=never HOME=/home/hogflare
+    HOGFLARE_RELEASES_DATABASE=/data/releases.sqlite3 UV_CACHE_DIR=/opt/uv-cache UV_PYTHON_DOWNLOADS=never HOME=/home/hogflare
 RUN useradd --uid 10001 --create-home hogflare && mkdir /data /opt/uv-cache /opt/analytics && chown hogflare /data /opt/uv-cache /opt/analytics
 USER hogflare
 RUN cp scripts/product_analytics_sidemantic.py /tmp/analytics.py \

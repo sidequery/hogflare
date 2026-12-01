@@ -2126,6 +2126,7 @@
     </main>
 
     <script src="/static/insights-ui.js"></script>
+    <script src="/static/release-ui.js"></script>
     <script>
       const els = {
         app: document.getElementById("app"),
@@ -3143,6 +3144,7 @@
           state.mode = "overview";
           syncSectionControls();
           prepareAnalyticsShell(panels);
+          if (panels.includes("series")) releaseMarkers = { markers: [] };
           clearReplayInspectorContext();
           renderResults();
           renderCharts(state.charts);
@@ -3160,6 +3162,11 @@
               });
               if (requestId !== state.analyticsRequestId) return;
               mergeAnalyticsPanel(panel, body);
+              if (panel === "series") {
+                const result = await readReleaseMarkers(body, params, controller.signal);
+                if (requestId !== state.analyticsRequestId) return;
+                releaseMarkers = result;
+              }
             } catch (error) {
               if (error?.name === "AbortError" || requestId !== state.analyticsRequestId) return;
               failures += 1;
@@ -3932,7 +3939,7 @@
         explore.classList.add("explore-trend");
         explore.title = "Explore people and sessions";
         explore.prepend(insightIcon("people"));
-        head.append(label, explore);
+        head.append(label, insightButton("Mark deployment", showDeploymentForm), explore);
         const legend = renderLegend(config);
         if (series.length && [series[0], series.at(-1)].some(point => insightPartialBucket(point.bucket, charts.focus.granularity))) {
           const note = document.createElement("span");
@@ -3949,6 +3956,7 @@
         });
 
         panel.append(head, canvas, legend);
+        appendReleaseLegend(panel);
         return panel;
       }
 
@@ -4201,6 +4209,7 @@
           svg.appendChild(line);
         }
         appendInsightPoints(svg, series, focus, xAt, yAt);
+        appendReleaseLines(svg, series, focus, chart, xAt);
 
         const hourly = focus?.granularity === "hour";
         const dateFormat = new Intl.DateTimeFormat(undefined, {timeZone: "UTC", month: "short", day: hourly && span < 86400000 ? undefined : "numeric", ...(hourly && { hour: "numeric" })});

@@ -78,6 +78,7 @@ jobs:
           "$HOGFLARE_ANALYTICS_PYTHON" tests/validate_analytics.py
           "$HOGFLARE_ANALYTICS_PYTHON" tests/validate_ai_activity.py
           "$HOGFLARE_ANALYTICS_PYTHON" tests/validate_error_models.py
+          "$HOGFLARE_ANALYTICS_PYTHON" tests/validate_release_impact.py
           "$HOGFLARE_ANALYTICS_PYTHON" tests/test_issue_sourcemaps.py
 
       - name: Verify retention and erasure on disposable Iceberg tables

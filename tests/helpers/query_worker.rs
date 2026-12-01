@@ -18,7 +18,13 @@ async fn deployed_worker_forwards_authenticated_project_charts(
             if headers.get("authorization").and_then(|value| value.to_str().ok()) != Some("Bearer test-query-token") {
                 return Err(StatusCode::UNAUTHORIZED);
             }
-            if query["api_key"] != PROJECT || query["event_name"] != "signup" {
+            if query["api_key"] != PROJECT {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            if query["operation"] == "releases" {
+                return Ok(Json(query));
+            }
+            if query["event_name"] != "signup" {
                 return Err(StatusCode::BAD_REQUEST);
             }
             Ok(Json(json!({
@@ -81,6 +87,39 @@ HOGFLARE_REVIEWER_PASSWORD = "{PASSWORD}"
             .get(&path)
             .basic_auth("reviewer", Some(PASSWORD))
             .query(&[("api_key", "other")])
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let releases = format!("http://127.0.0.1:{port}/analytics/api/releases");
+    let deployment = json!({"label":"checkout build"});
+    assert_eq!(
+        client
+            .post(&releases)
+            .json(&deployment)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let result: Value = client
+        .post(&releases)
+        .basic_auth("reviewer", Some(PASSWORD))
+        .json(&deployment)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(result["api_key"], PROJECT);
+    assert_eq!(result["view"], "create");
+    assert_eq!(
+        client
+            .post(&releases)
+            .basic_auth("reviewer", Some(PASSWORD))
+            .query(&[("api_key", "other")])
+            .json(&deployment)
             .send()
             .await?
             .status(),

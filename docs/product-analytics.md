@@ -52,3 +52,21 @@ Select a bucket or breakdown row to inspect contributors. The API uses the same 
 The project filter applies to both source tables before identity resolution, sessionization and aggregation. Retried events with a project-scoped UUID retain the earliest ingested row. Historical events without UUIDs remain separate. Retention starts on the first product event and counts returns by the linked person. D1, D7 and D30 rates include only cohorts whose corresponding UTC day has ended. A web bounce is a session with exactly one pageview, zero autocaptures and a duration below ten seconds.
 
 The pre-aggregation filename incorporates a digest of the configured project and warehouse. For maintenance, run `uv run --no-project python scripts/product_analytics_sidemantic.py --cache-path` with the service environment to print the exact path. Property filters, session membership filters and shifted prior-period queries read the scoped warehouse models directly.
+
+## Release markers
+
+In the analytics trend, choose **Mark deployment** and enter a release name and local deployment time. Flag publications and rollbacks appear automatically from the project's immutable flag revisions, including changed keys. Select a chart marker or expand **Release markers** for individual timestamps when several changes share a chart bucket. The chart shows the latest 100 changes in the selected range. Narrow the range for older changes.
+
+The impact panel compares all project sessions during equal windows before and after the marker. Choose a window of 1–168 hours and enter the exact conversion event. A filtered event chart preselects its event. Each denominator counts distinct explicit session IDs with a capture event in that half-open UTC window. Each numerator counts sessions with at least one matching conversion. A session active on both sides qualifies once on each side. For a recent release, the panel shortens both windows to the time elapsed since release. Ingestion lag can change recent results.
+
+For a flag, the first observed `$feature_flag_called` response in each window assigns a person and a session independently to a variant. People use linked identity where available, including sessionless SDK calls. The session conversion numerator requires the conversion at or after that session's first call. Boolean false is a measured response. Sessions without a matching response contribute only to the project-wide comparison. The panel links up to 20 sessions active after the change and 20 issues whose first recorded occurrence falls in the after window. These are observational comparisons.
+
+CI can create a marker using the same reviewer credential. Supply a stable UUID for retries. Reusing the ID with a changed label or explicit timestamp returns HTTP 409. Omitting `at` uses the server clock.
+
+```sh
+curl --fail-with-body --user "reviewer:$HOGFLARE_REVIEWER_PASSWORD" \
+  --json '{"id":"6a48d798-a7bd-43b4-92e3-e423597bdba5","label":"Checkout 2.1","at":"2026-11-28T18:35:00Z"}' \
+  "$HOGFLARE_URL/analytics/api/releases"
+```
+
+Use `GET /analytics/api/releases?date_from=<RFC3339>&date_to=<RFC3339>` to list markers and `GET /analytics/api/releases/<id>/impact?conversion_event=signup&flag=checkout&hours=24` for impact. Persist the query service's `HOGFLARE_RELEASES_DATABASE` SQLite file on durable storage. The supplied image uses `/data/releases.sqlite3` in the Compose query-data volume. Native development defaults to `.hogflare/releases.sqlite3`.

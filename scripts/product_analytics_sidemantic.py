@@ -689,6 +689,10 @@ class SidemanticAnalytics:
                 self.layer.adapter.raw_connection, self.base_sql["error_events"],
                 {**query, "api_key": self.config.project},
             )
+        if operation == "releases":
+            from release_impact import query_releases
+
+            return query_releases(self.layer.adapter.raw_connection, self.base_sql, query)
         if operation == "issues":
             from issue_queries import query_issues
 

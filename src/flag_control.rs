@@ -90,9 +90,20 @@ struct Record {
 
 #[derive(Deserialize, Serialize)]
 enum Operation {
-    Read { revision: Option<u32> },
-    History { before: Option<u32> },
-    Append { expected: u32, record: Record },
+    Read {
+        revision: Option<u32>,
+    },
+    History {
+        before: Option<u32>,
+    },
+    Markers {
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    },
+    Append {
+        expected: u32,
+        record: Record,
+    },
 }
 
 trait RevisionStore {
@@ -107,6 +118,55 @@ fn history_item(entry: &Revision) -> Value {
 
 fn execute(store: &impl RevisionStore, operation: Operation) -> Result<Value, FlagControlError> {
     match operation {
+        Operation::Markers { start, end } => {
+            let mut markers = Vec::new();
+            let latest = store.latest_version()?;
+            // Revisions are append-only. Seek to the last publication before end.
+            let mut low = 0;
+            let mut high = latest;
+            while low < high {
+                let mid = low + (high - low).div_ceil(2);
+                let entry = store.read(mid)?.ok_or(FlagControlError::Storage)?;
+                if entry.revision.published_at.is_some_and(|time| time < end) {
+                    low = mid;
+                } else {
+                    high = mid - 1;
+                }
+            }
+            for version in (1..=low).rev().take(101) {
+                let record = store.read(version)?.ok_or(FlagControlError::Storage)?;
+                let time = record
+                    .revision
+                    .published_at
+                    .ok_or(FlagControlError::Storage)?;
+                if time < start {
+                    break;
+                }
+                let previous = if version == 1 {
+                    record.baseline.unwrap_or(Value::Null)
+                } else {
+                    store
+                        .read(version - 1)?
+                        .ok_or(FlagControlError::Storage)?
+                        .revision
+                        .configuration
+                };
+                let old = flag_map(&previous);
+                let new = flag_map(&record.revision.configuration);
+                let keys: std::collections::BTreeSet<_> = old
+                    .keys()
+                    .chain(new.keys())
+                    .filter(|key| old.get(*key) != new.get(*key))
+                    .collect();
+                let kind = if record.revision.restored_from.is_some() {
+                    "rollback"
+                } else {
+                    "publish"
+                };
+                markers.push(json!({"id":format!("flag-{version}"),"kind":kind,"at":time,"label":format!("Flag {kind} · r{version}"),"flags":keys,"revision":version,"restored_from":record.revision.restored_from}));
+            }
+            Ok(json!(markers))
+        }
         Operation::Read { revision } => {
             let revision = match revision {
                 Some(value) => value,
@@ -156,6 +216,16 @@ fn execute(store: &impl RevisionStore, operation: Operation) -> Result<Value, Fl
             Ok(json!(result))
         }
     }
+}
+
+fn flag_map(configuration: &Value) -> std::collections::BTreeMap<&str, &Value> {
+    configuration
+        .as_array()
+        .or_else(|| configuration.get("flags")?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|flag| Some((flag.get("key")?.as_str()?, flag)))
+        .collect()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -242,6 +312,26 @@ mod durable;
 pub use durable::FlagConfigDurableObject;
 
 impl FlagControl {
+    pub(crate) async fn markers(
+        &self,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Result<Vec<Value>, FlagControlError> {
+        self.run(Operation::Markers { start, end }).await
+    }
+    pub(crate) async fn marker_time(
+        &self,
+        version: u32,
+    ) -> Result<DateTime<Utc>, FlagControlError> {
+        let revision: Option<Revision> = self
+            .run(Operation::Read {
+                revision: Some(version),
+            })
+            .await?;
+        revision
+            .and_then(|r| r.published_at)
+            .ok_or(FlagControlError::NotFound)
+    }
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn native(path: std::path::PathBuf, project: &str) -> Self {
         use sha2::{Digest, Sha256};
@@ -259,6 +349,7 @@ impl FlagControl {
     async fn run<T: DeserializeOwned>(&self, op: Operation) -> Result<T, FlagControlError> {
         let value = match self {
             Self::Deployment => match op {
+                Operation::Markers { .. } => json!([]),
                 Operation::Read {
                     revision: Some(1..),
                     ..
