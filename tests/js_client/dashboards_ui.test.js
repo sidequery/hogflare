@@ -5,8 +5,8 @@ const { chromium } = require("playwright");
 
 test("order saved insights, apply a shared range and open a filtered replay", async () => {
   const src = join(__dirname, "../../src");
-  const [template, nav, script, css, analytics] = await Promise.all(
-    ["dashboards.html", "reviewer_nav.html", "insights_ui.js", "reviewer.css", "app_ui.html"].map(name => readFile(join(src,name), "utf8"))
+  const [template, nav, script, css, analytics, releaseScript] = await Promise.all(
+    ["dashboards.html", "reviewer_nav.html", "insights_ui.js", "reviewer.css", "app_ui.html", "release_ui.js"].map(name => readFile(join(src,name), "utf8"))
   );
   const insights = ["Activation", "Checkout", "Returning"].map((name, i) => ({
     id: String(i + 1), name,
@@ -32,6 +32,8 @@ test("order saved insights, apply a shared range and open a filtered replay", as
         case "/dashboards": return route.fulfill({contentType:"text/html",body:template.replace("<!-- reviewer-navigation -->",() => nav)});
         case "/analytics": return route.fulfill({contentType:"text/html",body:analytics.replace("<!-- reviewer-navigation -->",() => nav)});
         case "/static/insights-ui.js": return route.fulfill({contentType:"text/javascript",body:script});
+        case "/static/release-ui.js": return route.fulfill({contentType:"text/javascript",body:releaseScript});
+        case "/analytics/api/releases": return reply({markers:[]});
         case "/static/reviewer.css": return route.fulfill({contentType:"text/css",body:css});
         case "/analytics/api/dashboards":
           if (req.method() === "GET") return reply({dashboards:board ? [board] : [], next_cursor:null});

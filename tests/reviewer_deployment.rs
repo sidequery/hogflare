@@ -57,6 +57,8 @@ for line in sys.stdin:
         chart["series"] = [dict(bucket=request["date_from"], event_count=99, pageviews=0,
             session_count=0, recordings=0, focused_value=2, previous_value=1)]
         chart["latest_matching_at"] = "2025-04-01T20:00:00Z"
+    if request.get("operation") == "releases":
+        chart = {"markers": []} if request["view"] == "list" else request
     print(json.dumps(dict(ok=True, result=chart, request_id=request["_request_id"])), flush=True)
 "#).unwrap();
     let service_addr = free_addr();
@@ -118,6 +120,7 @@ for line in sys.stdin:
         .env("POSTHOG_API_KEY", PROJECT)
         .env("HOGFLARE_REVIEWER_PASSWORD", "user-test")
         .env("HOGFLARE_QUERY_TOKEN", "internal-test")
+        .env("HOGFLARE_FLAGS_DIR", temp.path().join("flags"))
         .env("HOGFLARE_QUERY_URL", &service_url);
     let mut app = launch.spawn().unwrap();
     live(&client, &mut app, &app_url).await;
@@ -153,6 +156,91 @@ for line in sys.stdin:
         .await
         .unwrap();
     assert_eq!(wrong_project.status(), StatusCode::FORBIDDEN);
+
+    let reviewer = |r: reqwest::RequestBuilder| r.basic_auth("reviewer", Some("user-test"));
+    let releases = format!("{app_url}/analytics/api/releases");
+    let deployment = json!({"label":"Checkout"});
+    assert_eq!(
+        client
+            .post(&releases)
+            .json(&deployment)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        reviewer(client.post(&releases))
+            .query(&[("api_key", "other")])
+            .json(&deployment)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let persisted = reviewer(client.post(&releases))
+        .json(&deployment)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(persisted.status(), StatusCode::CREATED);
+    assert_eq!(persisted.json::<Value>().await.unwrap()["api_key"], PROJECT);
+    reviewer(client.put(format!("{app_url}/feature-flags/api/config")))
+        .json(&json!({"expected_revision":0,"configuration":[{"key":"checkout","filters":{"groups":[{}]}}]}))
+        .send().await.unwrap().error_for_status().unwrap();
+    reviewer(client.post(format!("{app_url}/feature-flags/api/rollback")))
+        .json(&json!({"expected_revision":1,"revision":0}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let listed: Value = reviewer(client.get(&releases))
+        .query(&[
+            ("date_from", "2000-01-01T00:00:00Z"),
+            ("date_to", "2099-01-01T00:00:00Z"),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed["markers"][0]["kind"], "rollback");
+    assert_eq!(listed["markers"][0]["flags"], json!(["checkout"]));
+    assert_eq!(listed["markers"][1]["kind"], "publish");
+    let impact: Value = reviewer(client.get(format!("{releases}/flag-2/impact")))
+        .query(&[("conversion_event", "signup"), ("flag", "checkout")])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(impact["at"], listed["markers"][0]["at"]);
+    assert_eq!(impact["conversion_event"], "signup");
+    assert_eq!(impact["api_key"], PROJECT);
+    let deployment_impact: Value = reviewer(client.get(format!(
+        "{releases}/00112233445566778899AABBCCDDEEFF/impact"
+    )))
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(
+        deployment_impact["id"],
+        "00112233-4455-6677-8899-aabbccddeeff"
+    );
 
     let readiness = client
         .get(format!("{app_url}/analytics/api/readiness"))
