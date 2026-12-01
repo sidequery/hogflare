@@ -682,6 +682,13 @@ class SidemanticAnalytics:
         if query.get("api_key") not in (None, self.config.project):
             raise ValueError("query project does not match configured analytics project")
         operation = query.get("operation")
+        if operation == "ai_activity":
+            from ai_activity import query_activity
+
+            return query_activity(
+                self.layer.adapter.raw_connection, self.base_sql["error_events"],
+                {**query, "api_key": self.config.project},
+            )
         if operation == "issues":
             from issue_queries import query_issues
 
