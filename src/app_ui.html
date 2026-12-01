@@ -2164,8 +2164,11 @@
         fields.rule_enabled.onchange = showRule;
         async function request(options) {
           const response = await fetch("/replay/api/capture-settings", options);
+          if (!response.ok) {
+            const failure = await response.json().catch(() => null);
+            throw new Error(failure?.error || `Could not access capture settings (HTTP ${response.status}).`);
+          }
           const body = await response.json();
-          if (!response.ok) throw new Error(body.error || "Could not access capture settings.");
           revision = body.revision;
           fields.failed_requests.checked = body.settings.failed_requests;
           fields.console_errors.checked = body.settings.console_errors;

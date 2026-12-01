@@ -784,8 +784,15 @@ async fn capture(
     let enrichment = enrichment.properties();
     let mut events = Vec::new();
     let mut person_records = Vec::new();
+    let mut replay_policy = replay_controls::IngestPolicy::new(&state.flag_control);
 
-    for item in payload.items {
+    for mut item in payload.items {
+        if !replay_policy
+            .keep(&item.event, item.properties.as_mut())
+            .await
+        {
+            continue;
+        }
         if profile_processing_disabled(item.properties.as_ref()) {
             let event =
                 event_without_profile_updates(&state, PipelineEvent::from_capture(item)).await?;
@@ -925,12 +932,19 @@ async fn browser_capture(
     let enrichment = enrichment.properties();
     let mut events = Vec::new();
     let mut person_records = Vec::new();
+    let mut replay_policy = replay_controls::IngestPolicy::new(&state.flag_control);
 
-    for payload in payload.items {
+    for mut payload in payload.items {
         let api_key = payload.project_key().map(str::to_owned);
 
         let distinct_id = browser_distinct_id(&payload)
             .ok_or_else(|| AppError::InvalidPayload("missing distinct_id".into()))?;
+        if !replay_policy
+            .keep(&payload.event, payload.properties.as_mut())
+            .await
+        {
+            continue;
+        }
 
         if profile_processing_disabled(payload.properties.as_ref()) {
             let event = PipelineEvent::from_capture(CaptureRequest {
@@ -1178,8 +1192,15 @@ async fn persist_batch_items(
 
     let mut events = Vec::new();
     let mut person_records = Vec::new();
+    let mut replay_policy = replay_controls::IngestPolicy::new(&state.flag_control);
 
-    for item in items {
+    for mut item in items {
+        if !replay_policy
+            .keep(&item.event.event, item.event.properties.as_mut())
+            .await
+        {
+            continue;
+        }
         let operation = item.kind.person_operation();
         if item.profile_processing_disabled {
             let event = event_without_profile_updates(state, item.event).await?;
@@ -1497,7 +1518,7 @@ async fn decide(
     response.config.api_token = api_key;
     response.feature_flags = feature_flags;
     response.feature_flag_payloads = feature_flag_payloads;
-    response.session_recording = session_recording_remote_config(&state).await?;
+    response.session_recording = session_recording_remote_config(&state).await;
 
     Ok(Json(response))
 }
@@ -1540,7 +1561,7 @@ async fn flags(
     let evaluated_at = Utc::now().timestamp_millis();
 
     if include_config {
-        session_recording = Some(session_recording_remote_config(&state).await?);
+        session_recording = Some(session_recording_remote_config(&state).await);
         supported_compression = vec!["gzip".to_string(), "gzip-js".to_string()];
     }
 
@@ -1606,7 +1627,7 @@ async fn remote_config_response(state: &AppState, token: &str) -> Result<Value, 
             "suppressionRules": []
         },
         "logs": { "captureConsoleLogs": false },
-        "sessionRecording": session_recording_remote_config(state).await?,
+        "sessionRecording": session_recording_remote_config(state).await,
         "heatmaps": false,
         "conversations": false,
         "surveys": false,
@@ -1628,16 +1649,16 @@ async fn exception_autocapture_js() -> impl IntoResponse {
 const EXCEPTION_AUTOCAPTURE_JS: &str =
     include_str!("../assets/vendor/posthog-exception-autocapture-1.373.4.js");
 
-async fn session_recording_remote_config(state: &AppState) -> Result<Value, AppError> {
+async fn session_recording_remote_config(state: &AppState) -> Value {
     let Some(endpoint) = state.session_recording_endpoint.as_ref() else {
-        return Ok(Value::Bool(false));
+        return Value::Bool(false);
     };
-    Ok(state
-        .flag_control
-        .replay_config()
-        .await?
-        .1
-        .remote_config(endpoint))
+    match state.flag_control.replay_config().await {
+        Ok((_, settings)) => settings.remote_config(endpoint),
+        // The default settings have no URL or flag restrictions. Disable SDK
+        // recording until we can read the actual rules again.
+        Err(_) => Value::Bool(false),
+    }
 }
 
 #[cfg_attr(target_arch = "wasm32", worker::send)]
@@ -1648,17 +1669,22 @@ async fn session_recording(
     payload: PostHogRawPayload,
 ) -> Result<impl IntoResponse, AppError> {
     let sent_at = payload.sent_at.clone();
-    let items = expand_session_recording_values(payload.items)?;
+    let items = expand_session_recording_values(payload.items)?
+        .into_iter()
+        .map(normalize_session_recording)
+        .collect::<Result<Vec<_>, _>>()?;
+    for item in &items {
+        state.check_ingest_key(item.api_key.as_deref())?;
+    }
     let mut events = Vec::new();
-    let (_, settings) = state.flag_control.replay_config().await?;
+    let mut replay_policy = replay_controls::IngestPolicy::new(&state.flag_control);
 
-    for item in items {
-        let mut normalized = normalize_session_recording(item)?;
-        state.check_ingest_key(normalized.api_key.as_deref())?;
-        if let Some(items) = normalized.properties["$snapshot_items"].as_array_mut() {
-            replay_controls::filter_diagnostics(items, &settings);
-        } else if let Some(data) = normalized.properties.get_mut("data") {
-            replay::filter_legacy_diagnostics(data, &settings);
+    for mut normalized in items {
+        if !replay_policy
+            .keep(&normalized.event, Some(&mut normalized.properties))
+            .await
+        {
+            continue;
         }
         let snapshot = state
             .person_store

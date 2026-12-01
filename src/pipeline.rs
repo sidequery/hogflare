@@ -75,6 +75,9 @@ impl PipelineClient {
 
     #[instrument(skip(self, events), fields(event_count = events.len()))]
     pub async fn send(&self, events: Vec<PipelineEvent>) -> Result<(), PipelineError> {
+        if events.is_empty() {
+            return Ok(());
+        }
         self.send_records(events).await
     }
 

@@ -107,6 +107,139 @@ pub(crate) async fn save(
     ))
 }
 
+pub(crate) struct IngestPolicy<'a> {
+    control: &'a FlagControl,
+    settings: Option<Settings>,
+}
+
+impl<'a> IngestPolicy<'a> {
+    pub(crate) fn new(control: &'a FlagControl) -> Self {
+        Self {
+            control,
+            settings: None,
+        }
+    }
+
+    pub(crate) async fn keep(&mut self, event: &str, properties: Option<&mut Value>) -> bool {
+        if !crate::replay::is_replay_snapshot_event(event) {
+            return true;
+        }
+        match properties {
+            Some(properties) => crate::replay::filter_recording_diagnostics(properties, self).await,
+            None => true,
+        }
+    }
+
+    pub(crate) async fn filter_items(&mut self, items: &mut Vec<Value>) -> bool {
+        let mut has_diagnostics = false;
+        for diagnostic in items.iter().filter_map(diagnostic) {
+            has_diagnostics = true;
+            if diagnostic.needs_settings() {
+                if self.settings.is_none() {
+                    self.settings = Some(match self.control.replay_config().await {
+                        Ok((_, settings)) => settings,
+                        // Keep DOM recording uploads flowing and drop diagnostics
+                        // when we cannot confirm that the project opted in.
+                        Err(_) => Settings::default(),
+                    });
+                }
+                break;
+            }
+        }
+        if !has_diagnostics {
+            return false;
+        }
+
+        let mut filtered = Vec::with_capacity(items.len());
+        for item in items.drain(..) {
+            let timestamp = item["timestamp"].as_i64().unwrap_or_default();
+            match diagnostic(&item) {
+                Some(Diagnostic::Network(requests))
+                    if self.settings.as_ref().is_some_and(|s| s.failed_requests) =>
+                {
+                    filtered.extend(
+                        requests
+                            .iter()
+                            .filter_map(|r| normalize_request(r, timestamp)),
+                    );
+                }
+                Some(Diagnostic::Console(log))
+                    if log["level"] == "error"
+                        && self.settings.as_ref().is_some_and(|s| s.console_errors) =>
+                {
+                    let message: String = log["payload"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .take(4)
+                        .map(|part| {
+                            serde_json::from_str::<String>(part).unwrap_or_else(|_| part.to_owned())
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .chars()
+                        .take(512)
+                        .collect();
+                    filtered.push(marker(
+                        timestamp,
+                        "hogflare/console-error",
+                        json!({"message":message}),
+                    ));
+                }
+                Some(_) => {}
+                None => filtered.push(item),
+            }
+        }
+        *items = filtered;
+        true
+    }
+}
+
+enum Diagnostic<'a> {
+    Console(&'a Value),
+    Network(&'a [Value]),
+    Discard,
+}
+
+impl Diagnostic<'_> {
+    fn needs_settings(&self) -> bool {
+        match self {
+            Self::Console(log) => log["level"] == "error",
+            Self::Network(requests) => !requests.is_empty(),
+            Self::Discard => false,
+        }
+    }
+}
+
+fn diagnostic(item: &Value) -> Option<Diagnostic<'_>> {
+    let data = &item["data"];
+    match item["type"].as_u64()? {
+        6 => match data["plugin"].as_str() {
+            Some("rrweb/console@1") => Some(Diagnostic::Console(&data["payload"])),
+            Some("rrweb/network@1") => Some(
+                data.pointer("/payload/requests")
+                    .and_then(Value::as_array)
+                    .map_or(Diagnostic::Discard, |requests| {
+                        Diagnostic::Network(requests)
+                    }),
+            ),
+            None if !data.is_object() => Some(Diagnostic::Discard),
+            _ => None,
+        },
+        3 if data["source"] == 11 => Some(Diagnostic::Console(data)),
+        5 if matches!(
+            data["tag"].as_str(),
+            Some("hogflare/console-error" | "hogflare/network-error")
+        ) =>
+        {
+            // These markers are minted by ingestion, never by an SDK.
+            Some(Diagnostic::Discard)
+        }
+        _ => None,
+    }
+}
+
 // Use ordinary rrweb custom markers for normalized diagnostics. Each request
 // gets its own timestamp, including when the network plugin batches requests.
 fn marker(timestamp: i64, tag: &str, payload: Value) -> Value {
@@ -143,71 +276,4 @@ fn normalize_request(request: &Value, timestamp: i64) -> Option<Value> {
         "hogflare/network-error",
         json!({"method":method,"path":path,"status":status,"duration_ms":duration}),
     ))
-}
-
-pub(crate) fn filter_diagnostics(items: &mut Vec<Value>, settings: &Settings) -> bool {
-    let mut changed = false;
-    let mut filtered = Vec::with_capacity(items.len());
-    for item in items.drain(..) {
-        let event_type = item["type"].as_u64();
-        let data = &item["data"];
-        let plugin = data["plugin"].as_str();
-        let timestamp = item["timestamp"].as_i64().unwrap_or_default();
-        if event_type == Some(6) && plugin == Some("rrweb/network@1") {
-            if settings.failed_requests {
-                if let Some(requests) = data.pointer("/payload/requests").and_then(Value::as_array)
-                {
-                    filtered.extend(
-                        requests
-                            .iter()
-                            .filter_map(|r| normalize_request(r, timestamp)),
-                    );
-                }
-            }
-        } else if event_type == Some(6) && plugin == Some("rrweb/console@1")
-            || event_type == Some(3) && data["source"] == 11
-        {
-            let log = if event_type == Some(6) {
-                &data["payload"]
-            } else {
-                data
-            };
-            if settings.console_errors && log["level"] == "error" {
-                let message: String = log["payload"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .take(4)
-                    .map(|part| {
-                        serde_json::from_str::<String>(part).unwrap_or_else(|_| part.to_owned())
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .chars()
-                    .take(512)
-                    .collect();
-                filtered.push(marker(
-                    timestamp,
-                    "hogflare/console-error",
-                    json!({"message":message}),
-                ));
-            }
-        } else if event_type == Some(5)
-            && matches!(
-                data["tag"].as_str(),
-                Some("hogflare/console-error" | "hogflare/network-error")
-            )
-        {
-            // These two markers are minted by ingestion, never by an SDK.
-        } else if event_type == Some(6) && !data.is_object() {
-            // Unknown plugin envelopes cannot be inspected.
-        } else {
-            filtered.push(item);
-            continue;
-        }
-        changed = true;
-    }
-    *items = filtered;
-    changed
 }
