@@ -13,6 +13,7 @@ try {
   page.on("pageerror", error => errors.push(error.message));
   page.setDefaultTimeout(8000);
   await page.goto(app + "/replay");
+  await page.waitForFunction(() => document.querySelector(".workspace-brand img")?.naturalWidth > 0);
   const row = page.locator("#results").getByRole("button", {name: /replay-user/});
   await row.waitFor();
   assert.equal(await page.locator("#advancedReplayFilters").getAttribute("open"), null);
