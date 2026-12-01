@@ -1648,14 +1648,9 @@
         border-bottom: 1px solid var(--replay-edge);
       }
       .replay-heading h1 {
-        display: flex;
-        align-items: center;
-        gap: 9px;
-        font-size: 23px;
-        font-weight: 650;
-        letter-spacing: -.65px;
+        font-size: 12px;
+        font-weight: 560;
       }
-      .replay-heading h1 svg { width: 25px; height: 25px; color: #56534c; }
       .replay-mode .replay-heading .mode-switch { display: flex; gap: 14px; }
       .replay-heading .mode-button {
         background: transparent;
@@ -2004,12 +1999,7 @@
       </aside>
 
       <header class="replay-heading">
-        <h1>
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round">
-            <rect x="3" y="4" width="18" height="16" rx="3"/><path d="m10 9 5 3-5 3z"/>
-          </svg>
-          Session replay
-        </h1>
+        <h1>Session replay</h1>
         <nav class="mode-switch" aria-label="Replay result type">
           <button class="mode-button" id="sessionMode" type="button" aria-selected="true">Recordings</button>
           <button class="mode-button" id="eventMode" type="button" aria-selected="false">Events</button>
