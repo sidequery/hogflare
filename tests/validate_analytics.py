@@ -122,6 +122,17 @@ class AnalyticsTests(unittest.TestCase):
         self.assertEqual([p["focused_value"] for p in result["series"]], [0, 0, 2])
         self.assertEqual([p["previous_value"] for p in result["series"]], [0, 1, 0])
 
+    def test_callable_insight_limits_breakdown_and_freshness_to_saved_filters(self):
+        query = dict(panel="saved_result", dimension="events.event_type", compare_previous=True,
+                     semantic_filters=json.dumps({"events.event_type": ["signup"]}))
+        result = self.charts(**query)
+        self.assertEqual([p["focused_value"] for p in result["series"]], [0, 0, 2])
+        self.assertEqual([p["previous_value"] for p in result["series"]], [0, 1, 0])
+        self.assertEqual(result["latest_matching_at"], "2025-01-04T12:03:00+00:00")
+        self.assertEqual([r["label"] for r in result["breakdowns"][0]["rows"]], ["signup"])
+        empty = self.charts(**query, event_name="never")
+        self.assertIsNone(empty["latest_matching_at"])
+
     def test_zoned_warehouse_hourly_series(self):
         rows = self.runner.run(
             {

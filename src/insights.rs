@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
+pub(crate) mod access;
 mod dashboards;
 #[cfg(target_arch = "wasm32")]
 mod durable;
@@ -102,6 +103,11 @@ enum Operation {
     Dashboard(dashboards::Action),
     Save(SavedInsight),
     Open(String),
+    ReadAccess(String),
+    SetAccess {
+        id: String,
+        digest: Option<String>,
+    },
     List {
         cursor: Option<String>,
         limit: usize,
@@ -114,6 +120,7 @@ enum Output {
     Dashboard(dashboards::ResultBody),
     One(SavedInsight),
     Page(Page),
+    Access { digest: Option<String> },
     Missing,
 }
 

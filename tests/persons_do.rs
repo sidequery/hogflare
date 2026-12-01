@@ -228,6 +228,14 @@ async fn worker_persists_identity_insights_and_flag_revisions(
     let mut statuses = [first?.status().as_u16(), second?.status().as_u16()];
     statuses.sort_unstable();
     assert_eq!(statuses, [200, 409]);
+    let access_path = format!("/analytics/api/insights/{id}/access");
+    let grant: Value = reviewer(client.post(format!("{base_url}{access_path}")))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let token = grant["token"].as_str().ok_or("missing insight token")?;
     let flags = json!([{"key": "worker-checkout", "active": true, "rollout_percentage": 100}]);
     let revision: Value = reviewer(client.put(format!("{base_url}/feature-flags/api/config")))
         .json(&json!({"expected_revision":0,"configuration":flags}))
@@ -288,6 +296,37 @@ async fn worker_persists_identity_insights_and_flag_revisions(
         .json()
         .await?;
     assert_eq!(list["insights"][0]["query"], query);
+    let status: Value = reviewer(client.get(format!("{base_url}{access_path}")))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(status, json!({"enabled":true}));
+    let endpoint = format!("{base_url}/api/insights/{id}/results");
+    // The Worker has persisted this grant and proceeds to the unconfigured query tier.
+    assert_eq!(
+        client
+            .get(&endpoint)
+            .bearer_auth(token)
+            .send()
+            .await?
+            .status(),
+        503
+    );
+    reviewer(client.delete(format!("{base_url}{access_path}")))
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(
+        client
+            .get(&endpoint)
+            .bearer_auth(token)
+            .send()
+            .await?
+            .status(),
+        401
+    );
     let evaluated: Value = client
         .post(format!("{base_url}/flags?v=2"))
         .json(&json!({"token":PROJECT, "distinct_id":"person-1"}))

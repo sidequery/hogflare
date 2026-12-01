@@ -628,6 +628,7 @@ fn router(state: AppState) -> Router {
         .layer(axum::middleware::from_fn(capture_v1::sdk_cors));
     let review = Router::new()
         .merge(insights::routes())
+        .merge(insights::access::management())
         .merge(flag_control::routes())
         .merge(issues::routes())
         .merge(sourcemaps::routes())
@@ -683,6 +684,7 @@ fn router(state: AppState) -> Router {
     let router = Router::new()
         .merge(sdk)
         .merge(review)
+        .merge(insights::access::results())
         .route("/internal/import/identity", post(identity_import::apply))
         .route("/static/replay/:asset", get(ui::replay_asset))
         .route(

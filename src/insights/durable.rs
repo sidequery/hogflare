@@ -63,8 +63,25 @@ impl DurableObject for InsightDurableObject {
                 Some(value) => Output::One(serde_json::from_str(&value)?),
                 None => Output::Missing,
             },
+            Operation::ReadAccess(id) => Output::Access {
+                digest: storage.get::<String>(&format!("z-access:{id}")).await?,
+            },
+            Operation::SetAccess { id, digest } => {
+                if storage.get::<String>(&id).await?.is_none() {
+                    Output::Missing
+                } else {
+                    let key = format!("z-access:{id}");
+                    match &digest {
+                        Some(hash) => storage.put(&key, hash).await?,
+                        None => {
+                            storage.delete(&key).await?;
+                        }
+                    }
+                    Output::Access { digest }
+                }
+            }
             Operation::List { cursor, limit } => {
-                let mut options = ListOptions::new().reverse(true).limit(limit + 1);
+                let mut options = ListOptions::new().reverse(true).end("g").limit(limit + 1);
                 if let Some(before) = cursor.as_deref() {
                     options = options.end(before);
                 }

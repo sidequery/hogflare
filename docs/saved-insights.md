@@ -37,3 +37,24 @@ Send the same string-valued settings used by the analytics URL. For example:
   }
 }
 ```
+
+## Call a saved insight
+
+Open **Saved insights**, choose **API access** beside the insight, then **Create token** and **Copy request**. The request uses a bearer token for that insight on this deployment. The token appears once. **Revoke token** disables subsequent calls. Each insight supports one active token.
+
+The result endpoint accepts a GET with optional `date_from` and `date_to` parameters. Each override replaces the corresponding saved bound. Use a UTC date or an RFC 3339 timestamp with a timezone. The start is inclusive and the end is exclusive. Relative presets resolve at request time in UTC.
+
+```sh
+curl --fail --header "Authorization: Bearer $INSIGHT_TOKEN" \
+  "https://hogflare.example/api/insights/$INSIGHT_ID/results?date_from=2026-05-01&date_to=2026-06-01"
+```
+
+The response includes the effective `period`, the selected metric and grain in `focus`, chronological `rows` with `bucket` and `value`, and any saved breakdown. A period comparison adds `previous_value` to each row. Empty periods can contain zero-valued rows. `freshness.queried_at` records when the request completed. `freshness.latest_matching_at` reports the latest source timestamp for the insight’s model and filters within the effective period, or null for an empty selection. This timestamp measures observed activity. Late arrivals and the configured preaggregation refresh interval can still affect a bucket.
+
+| Reviewer method | Path | Result |
+| --- | --- | --- |
+| GET | `/analytics/api/insights/:id/access` | Read the enabled status. |
+| POST | `/analytics/api/insights/:id/access` | Issue or rotate the token and return the token and endpoint. |
+| DELETE | `/analytics/api/insights/:id/access` | Revoke access and return the disabled status. |
+
+Token management uses the deployment’s configured reviewer project and the same authentication as the saved insight. Both storage backends persist only a SHA-256 digest of the random 256-bit secret. A caller with an absent, incorrect, replaced, or revoked token receives HTTP 401. Unsupported query parameters and invalid date ranges return HTTP 400.

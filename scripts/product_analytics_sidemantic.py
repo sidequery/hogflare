@@ -721,21 +721,27 @@ class SidemanticAnalytics:
         granularity = granularity_for(query.get("granularity"))
         self._configure_sources(query)
         response = self._current_result(query, metric, dimension, granularity)
+        if query.get("panel") == "saved_result":
+            model = metric["model"]
+            source = self.layer.graph.models[model].sql
+            filters = self._filters_for(model, query)
+            where = " where " + " and ".join(filters) if filters else ""
+            latest = self.layer.adapter.raw_connection.execute(
+                f"select max({TIME_DIMENSIONS[model]}) from ({source}) as {model}{where}"
+            ).fetchone()[0]
+            response["latest_matching_at"] = latest.replace(tzinfo=timezone.utc).isoformat() if latest else None
         if property_name:
             response["focus"]["dimension"] = f"property:{property_name}"
             for panel in response["breakdowns"]:
                 if panel["dimension"] == "selected_property":
                     panel["dimension"] = f"property:{property_name}"
-        if (
-            query.get("compare_previous")
-            and start
-            and end
-            and (query.get("panel") in (None, "summary", "series"))
-        ):
+        compare_panels = {
+            None: ("summary", "series"), "summary": ("summary",),
+            "series": ("series",), "saved_result": ("series",),
+        }.get(query.get("panel"), ())
+        if query.get("compare_previous") and start and end and compare_panels:
             self._configure_sources(query, offset=end - start)
-            for panel in ("summary", "series"):
-                if query.get("panel") not in (None, panel):
-                    continue
+            for panel in compare_panels:
                 previous = self._current_result({**query, "panel": panel}, metric, dimension, granularity)[
                     panel
                 ]
@@ -819,9 +825,12 @@ class SidemanticAnalytics:
         response = self._empty_response(metric, dimension, granularity)
         if panel == "contributors":
             return {**response, **self._contributors(query, metric, filters[metric["model"]])}
-        panels = (
-            [panel] if panel else ["summary", "series", "focus_breakdown", *panel_keys_for_metric(metric)]
-        )
+        if panel == "saved_result":
+            panels = ["series"]
+            if query.get("dimension") or query.get("breakdown_property"):
+                panels.append("focus_breakdown")
+        else:
+            panels = [panel] if panel else ["summary", "series", "focus_breakdown", *panel_keys_for_metric(metric)]
         for key in panels:
             if key not in CHART_PANELS:
                 raise ValueError("unknown chart panel")
@@ -933,7 +942,7 @@ class SidemanticAnalytics:
         if panel == "series":
             focus_time_dimension = TIME_DIMENSIONS[metric["model"]]
             focus_bucket_ref = f"{metric['model']}.{focus_time_dimension}__{granularity}"
-            context_series_rows = self._rows(
+            context_series_rows = [] if query.get("panel") == "saved_result" else self._rows(
                 metrics=[
                     "events.capture_events",
                     "events.pageviews",
@@ -961,10 +970,11 @@ class SidemanticAnalytics:
             return response
 
         if panel == "focus_breakdown":
-            focus_breakdown_filters = [
-                *self._filters_for(metric["model"], query, exclude_dimension_ref=dimension["ref"]),
-                f"{dimension['ref']} is not null",
-            ]
+            # Interactive breakdowns show alternate filters. A shared query can
+            # disclose only values within the original saved selection.
+            if query.get("panel") != "saved_result":
+                focus_filters = self._filters_for(metric["model"], query, exclude_dimension_ref=dimension["ref"])
+            focus_breakdown_filters = [*focus_filters, f"{dimension['ref']} is not null"]
             focus_breakdown_rows = self._rows(
                 metrics=[metric["ref"]],
                 dimensions=[dimension["ref"]],

@@ -52,6 +52,11 @@ for line in sys.stdin:
     request = json.loads(line)
     focus = dict(metric=request["api_key"], metric_label="", dimension="", dimension_label="", granularity="day")
     chart = dict(focus=focus, summary=[], series=[], breakdowns=[])
+    if request.get("panel") == "saved_result":
+        assert request["event_name"] == "checkout" and request["property_value"] == "paid"
+        chart["series"] = [dict(bucket=request["date_from"], event_count=99, pageviews=0,
+            session_count=0, recordings=0, focused_value=2, previous_value=1)]
+        chart["latest_matching_at"] = "2025-04-01T20:00:00Z"
     print(json.dumps(dict(ok=True, result=chart, request_id=request["_request_id"])), flush=True)
 "#).unwrap();
     let service_addr = free_addr();
@@ -105,15 +110,16 @@ for line in sys.stdin:
     );
     let app_addr = free_addr();
     let app_url = format!("http://{app_addr}");
-    let mut app = binary(env!("CARGO_BIN_EXE_hogflare"))
+    let mut launch = binary(env!("CARGO_BIN_EXE_hogflare"));
+    launch
         .env("APP_ADDR", app_addr)
+        .env("HOGFLARE_INSIGHTS_DIR", temp.path().join("insights"))
         .env("CLOUDFLARE_PIPELINE_ENDPOINT", &service_url)
         .env("POSTHOG_API_KEY", PROJECT)
         .env("HOGFLARE_REVIEWER_PASSWORD", "user-test")
         .env("HOGFLARE_QUERY_TOKEN", "internal-test")
-        .env("HOGFLARE_QUERY_URL", &service_url)
-        .spawn()
-        .unwrap();
+        .env("HOGFLARE_QUERY_URL", &service_url);
+    let mut app = launch.spawn().unwrap();
     live(&client, &mut app, &app_url).await;
     for path in [
         "/",
@@ -160,4 +166,147 @@ for line in sys.stdin:
         .iter()
         .any(|check| check["name"] == "analytics" && check["status"] == "ready"));
     assert_eq!(result["status"], "degraded");
+
+    let insights = format!("{app_url}/analytics/api/insights");
+    let reviewer =
+        |request: reqwest::RequestBuilder| request.basic_auth("reviewer", Some("user-test"));
+    let mut ids = Vec::new();
+    for name in ["Paid checkouts", "Other insight"] {
+        let record: Value = reviewer(client.post(&insights))
+            .json(
+                &json!({"name": name, "query": {"date_preset": "7d", "event_name": "checkout",
+                "property_key":"plan", "property_value":"paid"}}),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        ids.push(record["id"].as_str().unwrap().to_owned());
+    }
+    let access = format!("{insights}/{}/access", ids[0]);
+    let grant: Value = reviewer(client.post(&access))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = grant["token"].as_str().unwrap();
+    let results = format!("{app_url}{}", grant["endpoint"].as_str().unwrap());
+    let call = |url: &str| client.get(url).bearer_auth(token);
+    let status = |res: reqwest::Response| res.status().as_u16();
+    for url in [
+        &insights,
+        &access,
+        &chart_url,
+        &format!("{app_url}/api/insights/{}/results", ids[1]),
+    ] {
+        assert_eq!(status(call(url).send().await.unwrap()), 401);
+    }
+    assert_eq!(status(client.get(&results).send().await.unwrap()), 401);
+    assert_eq!(
+        status(
+            client
+                .post(&access)
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+        ),
+        401
+    );
+    for (key, value) in [
+        ("panel", "contributors"),
+        ("api_key", PROJECT),
+        ("event_name", "other"),
+        ("metric", "sessions.session_count"),
+        ("date_from", "invalid"),
+    ] {
+        assert_eq!(
+            status(call(&results).query(&[(key, value)]).send().await.unwrap()),
+            400
+        );
+    }
+    for url in [&insights, &access, &format!("{insights}/{}", ids[0])] {
+        let response = reviewer(client.get(url))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(!response.contains(token));
+    }
+    app.kill().await.unwrap();
+    let mut other_project = launch.env("POSTHOG_API_KEY", "phc_other").spawn().unwrap();
+    live(&client, &mut other_project, &app_url).await;
+    assert_eq!(status(call(&results).send().await.unwrap()), 401);
+    assert_eq!(
+        status(reviewer(client.get(&access)).send().await.unwrap()),
+        404
+    );
+    other_project.kill().await.unwrap();
+    launch.env("POSTHOG_API_KEY", PROJECT);
+    let mut restarted = launch.spawn().unwrap();
+    live(&client, &mut restarted, &app_url).await;
+    let response = call(&results)
+        .query(&[("date_from", "2025-04-01"), ("date_to", "2025-04-02")])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(response.headers()["cache-control"], "private, no-store");
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(
+        body["rows"],
+        json!([{"bucket":"2025-04-01T00:00:00+00:00","value":2.0,"previous_value":1.0}])
+    );
+    assert_eq!(
+        body["freshness"]["latest_matching_at"],
+        "2025-04-01T20:00:00Z"
+    );
+    assert!(body["freshness"]["queried_at"].is_string());
+
+    let replacement: Value = reviewer(client.post(&access))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status(call(&results).send().await.unwrap()), 401);
+    let secret = replacement["token"].as_str().unwrap();
+    assert_eq!(
+        status(
+            client
+                .get(&results)
+                .bearer_auth(secret)
+                .send()
+                .await
+                .unwrap()
+        ),
+        200
+    );
+    reviewer(client.delete(&access))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        status(
+            client
+                .get(&results)
+                .bearer_auth(secret)
+                .send()
+                .await
+                .unwrap()
+        ),
+        401
+    );
 }

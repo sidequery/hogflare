@@ -235,10 +235,12 @@ async function showSavedInsights() {
       const page = await requestJson("/analytics/api/insights", params, {signal});
       for (const saved of page.insights) {
         const link = document.createElement("a");
-        link.className = "insight-list-row";
         link.href = "/analytics?" + new URLSearchParams({ insight: saved.id });
         link.textContent = saved.name;
-        list.append(link);
+        const row = document.createElement("div");
+        row.className = "insight-list-row";
+        row.append(link, insightButton("API access", () => showInsightAccess(saved)));
+        list.append(row);
       }
       cursor = page.next_cursor;
       more.hidden = !cursor;
@@ -252,6 +254,55 @@ async function showSavedInsights() {
     }
   }
   await load();
+}
+
+async function showInsightAccess(saved) {
+  const { body, status, signal } = insightDialog("Insight API access");
+  const path = "/analytics/api/insights/" + encodeURIComponent(saved.id) + "/access";
+  const description = document.createElement("p");
+  description.textContent = saved.name + " · Read-only results. Callers can override the date range.";
+  const actions = document.createElement("div");
+  body.append(description, actions);
+  const run = async (method) => {
+    for (const button of actions.querySelectorAll("button")) button.disabled = true;
+    try {
+      const response = await requestJson(path, null, {method, signal});
+      if (signal.aborted) return;
+      actions.replaceChildren();
+      if (response.token) {
+        const command = document.createElement("textarea");
+        command.readOnly = true;
+        command.rows = 3;
+        command.setAttribute("aria-label", "Example API request");
+        command.value = "curl --fail -H 'Authorization: Bearer " + response.token + "' '" +
+          new URL(response.endpoint, location.origin).href + "'";
+        const copy = insightButton("Copy request", async () => {
+          try {
+            await navigator.clipboard.writeText(command.value);
+            status.textContent = "Request copied.";
+          } catch {
+            command.focus();
+            command.select();
+            status.textContent = "Copy the selected request.";
+          }
+        });
+        actions.append(command, copy);
+        status.textContent = "Copy this token before closing.";
+      } else {
+        status.textContent = response.enabled ? "API access is enabled." : "API access is off.";
+      }
+      if (response.token || response.enabled) {
+        actions.append(insightButton("Revoke token", () => run("DELETE")));
+      } else {
+        actions.append(insightButton("Create token", () => run("POST")));
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      status.textContent = error.message;
+      actions.replaceChildren(insightButton("Reload access status", () => run("GET")));
+    }
+  };
+  await run("GET");
 }
 
 function renderInsightError(error) {
