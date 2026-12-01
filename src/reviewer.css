@@ -55,12 +55,6 @@ body.workspace-compact { --workspace-width: 62px; }
 .workspace-brand img { flex-shrink: 0; object-fit: contain; mix-blend-mode: multiply; }
 .workspace-group { display: grid; gap: 2px; padding: 8px 0 14px; }
 .workspace-explore { border-top: 1px solid var(--workspace-edge); padding-top: 15px; }
-.workspace-label {
-  margin: 0 9px 5px;
-  font-size: 11px;
-  font-weight: 630;
-  color: var(--workspace-muted);
-}
 .workspace-group a, .workspace-collapse {
   display: flex;
   align-items: center;
@@ -109,7 +103,7 @@ body.workspace-compact { --workspace-width: 62px; }
 }
 .workspace-path strong { color: #3d3a36; font-weight: 560; }
 .workspace-nav :focus-visible { outline: 2px solid #7462bd; outline-offset: -2px; }
-.workspace-compact .workspace-nav span, .workspace-compact .workspace-label { display: none; }
+.workspace-compact .workspace-nav span { display: none; }
 .workspace-compact .workspace-brand, .workspace-compact .workspace-group a,
 .workspace-compact .workspace-collapse { justify-content: center; padding-inline: 0; }
 .workspace-compact .workspace-collapse svg { transform: rotate(180deg); }
@@ -119,7 +113,7 @@ body.workspace-compact { --workspace-width: 62px; }
 }
 @media (min-width: 761px) and (max-width: 1260px) {
   body { --workspace-width: 62px; }
-  .workspace-nav span, .workspace-label, .workspace-collapse { display: none; }
+  .workspace-nav span, .workspace-collapse { display: none; }
   .workspace-nav .workspace-brand, .workspace-group a { justify-content: center; padding-inline: 0; }
 }
 @media (max-width: 760px) {
@@ -141,7 +135,7 @@ body.workspace-compact { --workspace-width: 62px; }
   .workspace-group { display: flex; margin-left: auto; padding: 0; gap: 4px; }
   .workspace-group a { width: 37px; height: 37px; justify-content: center; padding: 0; }
   .workspace-group a span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
-  .workspace-collapse, .workspace-explore, .workspace-label, .workspace-path { display: none; }
+  .workspace-collapse, .workspace-explore, .workspace-path { display: none; }
 }
 
 /* Tables, controls and detail panels shared by errors and feature flags. */
