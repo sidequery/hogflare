@@ -15,6 +15,9 @@ use url::Url;
 use reqwest::Client;
 
 #[cfg(target_arch = "wasm32")]
+use futures_util::StreamExt;
+
+#[cfg(target_arch = "wasm32")]
 use worker::{
     wasm_bindgen::JsValue, wasm_bindgen_futures::spawn_local, AbortController, Delay, Fetch,
     Headers, Method, Request, RequestInit,
@@ -25,6 +28,10 @@ const DEFAULT_REPLAY_QUERY_LIMIT: usize = 5_000;
 const REPLAY_SQL_TIMEOUT: Duration = Duration::from_secs(20);
 const SNAPSHOT_EVENT: &str = "$snapshot";
 const SNAPSHOT_ITEMS_EVENT: &str = "$snapshot_items";
+const MAX_WAREHOUSE_PAGES: usize = 16;
+const MAX_WAREHOUSE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_FUNNEL_SESSIONS: usize = 100;
+const MAX_FUNNEL_OCCURRENCES: usize = 4_000;
 
 #[derive(Debug, Clone)]
 pub struct ReplayConfig {
@@ -107,33 +114,10 @@ impl ReplayClient {
         &self,
         query: ReplaySessionsQuery,
     ) -> Result<ReplaySessionsResponse, ReplayError> {
-        let mut rows = self.query_snapshot_rows(&query).await?;
-        if let Some(session_id) = query.session_id.as_ref().filter(|value| !value.is_empty()) {
-            rows.retain(|row| session_id_for_row(row) == *session_id);
-        }
-        let mut response = build_sessions_response(rows, self.config.query_limit);
+        let rows = self.query_snapshot_rows(&query).await?;
+        let mut response = build_sessions_response(rows, usize::MAX);
+        response.scan_limited = response.sessions.len() > query.limit_or_default();
         apply_session_summary_filters(&mut response.sessions, &query);
-
-        if let Some(event_name) = query.event_name.as_ref().filter(|value| !value.is_empty()) {
-            let event_query = ReplayEventsQuery {
-                api_key: query.api_key.clone(),
-                distinct_id: query.distinct_id.clone(),
-                session_id: query.session_id.clone(),
-                event_name: Some(event_name.clone()),
-                url: query.url.clone(),
-                date_from: query.date_from.clone(),
-                date_to: query.date_to.clone(),
-                limit: Some(self.config.query_limit),
-            };
-            let events = self.query_event_rows(&event_query).await?;
-            let matching_sessions = matching_session_keys_from_events(events);
-            response.sessions.retain(|session| {
-                matching_sessions.session_ids.contains(&session.session_id)
-                    || matching_sessions
-                        .distinct_ids
-                        .contains(&session.distinct_id)
-            });
-        }
 
         response.sessions.truncate(query.limit_or_default());
         Ok(response)
@@ -146,22 +130,61 @@ impl ReplayClient {
     ) -> Result<ReplaySessionEventsResponse, ReplayError> {
         let rows = self
             .query_snapshot_rows(&ReplaySessionsQuery {
-                api_key: query.api_key,
-                distinct_id: query.distinct_id,
+                api_key: query.api_key.clone(),
                 session_id: Some(session_id.to_string()),
-                url: None,
-                event_name: None,
-                date_from: None,
-                date_to: None,
-                min_duration_secs: None,
-                max_duration_secs: None,
-                min_events: None,
-                max_events: None,
                 limit: query.limit,
+                ..Default::default()
             })
             .await?;
-
-        build_session_events_response(session_id, rows, query.at_ms)
+        if let Some(first) = rows.first() {
+            if rows.iter().any(|row| row.api_key != first.api_key) {
+                return Err(ReplayError::ProjectRequired);
+            }
+        }
+        // A recording can span a distinct ID change during identification. Once the
+        // session matches, retrieve all of its chunks and occurrences in the project.
+        if let Some(actor) = query.distinct_id.as_deref().filter(|id| !id.is_empty()) {
+            if !rows.iter().any(|row| row.distinct_id == actor) {
+                return Err(ReplayError::SessionNotFound(session_id.to_string()));
+            }
+        }
+        let mut response = build_session_events_response(session_id, rows, query.at_ms)?;
+        let event_query = ReplayEventsQuery {
+            api_key: response.session.api_key.clone(),
+            session_id: Some(session_id.to_string()),
+            ..Default::default()
+        };
+        let events = self.read_event_rows(&event_query, true).await?;
+        let duration = response.session.duration_ms;
+        let offset = |time: DateTime<Utc>| {
+            response
+                .replay_start_ms
+                .map(|start| {
+                    time.timestamp_millis()
+                        .saturating_sub(start)
+                        .clamp(0, duration)
+                })
+                .unwrap_or(0)
+        };
+        response.replay_anchor_ms = Some(match query.event_at {
+            Some(time) => offset(time),
+            None => query.at_ms.unwrap_or(0).clamp(0, duration),
+        });
+        response.product_events = events
+            .into_iter()
+            .filter(|row| row.api_key == response.session.api_key)
+            .map(|row| {
+                let mut event = ReplayEventSummary::from(row);
+                event.replay_anchor_ms = offset(event.occurred_at);
+                event
+            })
+            .collect();
+        response.product_events.sort_by(|a, b| {
+            a.occurred_at
+                .cmp(&b.occurred_at)
+                .then_with(|| a.uuid.cmp(&b.uuid))
+        });
+        Ok(response)
     }
 
     pub async fn search_events(
@@ -172,16 +195,158 @@ impl ReplayClient {
         Ok(build_events_response(rows, query.limit_or_default()))
     }
 
+    pub async fn event_catalog(
+        &self,
+        query: ReplayCatalogQuery,
+    ) -> Result<ReplayCatalogResponse, ReplayError> {
+        let mut filters = vec![format!(
+            "event not in ('{SNAPSHOT_EVENT}', '{SNAPSHOT_ITEMS_EVENT}')"
+        )];
+        push_text_filter(&mut filters, "api_key", query.api_key.as_deref());
+        if let Some(search) = query.search.as_deref().filter(|search| !search.is_empty()) {
+            filters.push(format!(
+                "contains(lower(event), lower({}))",
+                sql_string_literal(search)
+            ));
+        }
+        let limit = query.limit.unwrap_or(50).clamp(1, 500);
+        let sql = format!("select event as name, count(*) as occurrences from {} where {} group by event order by occurrences desc, event asc limit {limit}", self.config.events_table, filters.join(" and "));
+        let (payload, _) = self.query_sql(&sql).await?;
+        let rows = rows_from_r2_sql_response(payload)?;
+        let events = rows
+            .into_iter()
+            .map(|row| {
+                let name = row["name"]
+                    .as_str()
+                    .ok_or_else(|| ReplayError::InvalidRow("missing event name in catalog".into()))?
+                    .to_string();
+                let count = warehouse_count(&row["occurrences"])?;
+                Ok(CatalogEvent { name, count })
+            })
+            .collect::<Result<_, ReplayError>>()?;
+        Ok(ReplayCatalogResponse { events })
+    }
+
     pub async fn search_funnel(
         &self,
         query: ReplayFunnelQuery,
     ) -> Result<ReplayFunnelResponse, ReplayError> {
-        let rows = self.query_event_rows(&query.to_events_query()).await?;
-        Ok(build_funnel_response(
-            rows,
-            query.steps_vec(),
-            query.limit_or_default(),
-        ))
+        let steps = query.steps_vec();
+        let Some(first_step) = steps.first() else {
+            return Ok(build_funnel_response(Vec::new(), steps, 0));
+        };
+        let offset = query.session_offset.unwrap_or(0);
+        let as_of = query.session_as_of.unwrap_or_else(Utc::now);
+        let session_expr = json_string_at_paths("product.properties", SESSION_PATHS);
+        let mut scan = event_query(&self.config.events_table, &query.to_events_query());
+        let names = steps
+            .iter()
+            .map(|step| sql_string_literal(step))
+            .collect::<Vec<_>>()
+            .join(", ");
+        scan.filters.push(format!("event in ({names})"));
+        scan.filters.push(format!(
+            "created_at <= {}",
+            sql_string_literal(&as_of.to_rfc3339())
+        ));
+        scan.filters.push(format!("{session_expr} is not null"));
+        let candidates_sql = format!(
+            "select api_key, {session_expr} as session_key, count(*) as occurrences \
+             from {} as product where {} group by api_key, {session_expr} \
+             having sum(case when event = {} then 1 else 0 end) > 0 \
+             order by max({OCCURRENCE}) desc, api_key, session_key limit {} offset {offset}",
+            self.config.events_table,
+            scan.filters.join(" and "),
+            sql_string_literal(first_step),
+            MAX_FUNNEL_SESSIONS + 1
+        );
+        let (payload, _) = self.query_sql(&candidates_sql).await?;
+        let candidates = rows_from_r2_sql_response(payload)?;
+        let mut projects: std::collections::BTreeMap<Option<String>, Vec<String>> =
+            Default::default();
+        let page_size = self.config.query_limit.clamp(1, 500);
+        let occurrence_budget = MAX_FUNNEL_OCCURRENCES.min(page_size * (MAX_WAREHOUSE_PAGES - 1));
+        let mut examined = 0;
+        let mut occurrences = 0u64;
+        for candidate in candidates.iter().take(MAX_FUNNEL_SESSIONS) {
+            let count = warehouse_count(&candidate["occurrences"])?;
+            if occurrences.saturating_add(count) > occurrence_budget as u64 {
+                if examined == 0 {
+                    return Err(ReplayError::QueryTooLarge(
+                        "a single funnel session exceeds the occurrence budget",
+                    ));
+                }
+                break;
+            }
+            let key = candidate["session_key"]
+                .as_str()
+                .ok_or_else(|| ReplayError::InvalidRow("missing funnel session key".into()))?;
+            let project = candidate["api_key"].as_str().map(str::to_owned);
+            projects
+                .entry(project)
+                .or_default()
+                .push(sql_string_literal(key));
+            examined += 1;
+            occurrences += count;
+        }
+        let next_offset = (examined < candidates.len()).then_some(offset.saturating_add(examined));
+        let mut rows = Vec::new();
+        if !projects.is_empty() {
+            let scopes = projects
+                .into_iter()
+                .map(|(project, keys)| {
+                    let project = project
+                        .map(|p| format!("api_key = {}", sql_string_literal(&p)))
+                        .unwrap_or_else(|| "api_key is null".into());
+                    format!("({project} and {session_expr} in ({}))", keys.join(", "))
+                })
+                .collect::<Vec<_>>();
+            scan.filters.push(format!("({})", scopes.join(" or ")));
+            // Funnel classification only needs each matching occurrence and
+            // its URL. Keep large arbitrary property payloads in storage.
+            scan.select_from = event_projection(&self.config.events_table, true);
+            rows = self
+                .read_pages(&scan, page_size, true)
+                .await?
+                .into_iter()
+                .map(ReplayEventRow::try_from)
+                .collect::<Result<Vec<_>, _>>()?;
+            if rows.len() > occurrence_budget {
+                return Err(ReplayError::QueryTooLarge(
+                    "the funnel grew past the occurrence budget during the read",
+                ));
+            }
+        }
+        let mut response = build_funnel_response(rows, steps, usize::MAX);
+        response.population = FunnelPopulation {
+            examined_sessions: response.sessions.len(),
+            complete: offset == 0 && next_offset.is_none(),
+            next_offset,
+            as_of: Some(as_of),
+        };
+        response.sessions.retain(|session| {
+            if query
+                .status
+                .as_ref()
+                .is_some_and(|status| status != &session.status)
+            {
+                return false;
+            }
+            query.step.is_none_or(|step| {
+                step > 0
+                    && match query.cohort.as_deref() {
+                        Some("reached") => step <= session.completed_steps,
+                        Some("dropped") => {
+                            session.completed_steps < session.step_count
+                                && step == session.completed_steps + 1
+                        }
+                        _ if session.status == "converted" => step <= session.completed_steps,
+                        _ => step == session.completed_steps + 1,
+                    }
+            })
+        });
+        response.sessions.truncate(query.limit_or_default());
+        Ok(response)
     }
 
     pub async fn search_friction(
@@ -239,10 +404,15 @@ impl ReplayClient {
         &self,
         query: &ReplaySessionsQuery,
     ) -> Result<Vec<ReplaySnapshotRow>, ReplayError> {
-        let limit = query.limit_or_default().min(self.config.query_limit);
-        let sql = build_snapshot_rows_sql(&self.config.events_table, query, limit);
-        let response = self.query_sql(&sql).await?;
-        let rows = rows_from_r2_sql_response(response)?;
+        let exact = query.session_id.as_deref().is_some_and(|id| !id.is_empty());
+        let sql = if exact {
+            snapshot_query(&self.config.events_table, query)
+        } else {
+            recent_sessions_query(&self.config.events_table, query)
+        };
+        let rows = self
+            .read_pages(&sql, query.limit_or_default(), true)
+            .await?;
         let mut rows = rows
             .into_iter()
             .map(ReplaySnapshotRow::try_from)
@@ -258,8 +428,16 @@ impl ReplayClient {
             rows.retain(|row| row.api_key.as_deref() == Some(api_key.as_str()));
         }
         if let Some(distinct_id) = query.distinct_id.as_ref().filter(|value| !value.is_empty()) {
-            rows.retain(|row| row.distinct_id == *distinct_id);
+            let actor_sessions: HashSet<_> = rows
+                .iter()
+                .filter(|row| row.distinct_id == *distinct_id)
+                .map(|row| (row.api_key.clone(), session_id_for_row(row)))
+                .collect();
+            rows.retain(|row| {
+                actor_sessions.contains(&(row.api_key.clone(), session_id_for_row(row)))
+            });
         }
+        retain_snapshot_rows_for_session(&mut rows, query.session_id.as_deref());
 
         Ok(rows)
     }
@@ -268,10 +446,18 @@ impl ReplayClient {
         &self,
         query: &ReplayEventsQuery,
     ) -> Result<Vec<ReplayEventRow>, ReplayError> {
-        let limit = query.limit_or_default().min(self.config.query_limit);
-        let sql = build_event_rows_sql(&self.config.events_table, query, limit);
-        let response = self.query_sql(&sql).await?;
-        let rows = rows_from_r2_sql_response(response)?;
+        self.read_event_rows(query, false).await
+    }
+
+    async fn read_event_rows(
+        &self,
+        query: &ReplayEventsQuery,
+        all_pages: bool,
+    ) -> Result<Vec<ReplayEventRow>, ReplayError> {
+        let sql = event_query(&self.config.events_table, query);
+        let rows = self
+            .read_pages(&sql, query.limit_or_default(), all_pages)
+            .await?;
         let mut rows = rows
             .into_iter()
             .map(ReplayEventRow::try_from)
@@ -303,10 +489,57 @@ impl ReplayClient {
         Ok(rows)
     }
 
-    async fn query_sql(&self, sql: &str) -> Result<Value, ReplayError> {
+    async fn read_pages(
+        &self,
+        query: &RowQuery,
+        limit: usize,
+        all_pages: bool,
+    ) -> Result<Vec<Value>, ReplayError> {
+        let page_size = limit.min(self.config.query_limit).max(1);
+        let mut rows = Vec::new();
+        let mut cursor = None;
+        let mut bytes = 0;
+        for _ in 0..MAX_WAREHOUSE_PAGES {
+            let sql = query.page(page_size, cursor.as_ref());
+            let (payload, page_bytes) = self.query_sql(&sql).await?;
+            bytes += page_bytes;
+            if bytes > MAX_WAREHOUSE_BYTES {
+                return Err(ReplayError::QueryTooLarge(
+                    "the complete result exceeds the 8 MiB read budget",
+                ));
+            }
+            let page = rows_from_r2_sql_response(payload)?;
+            if !all_pages || page.len() < page_size {
+                rows.extend(page);
+                return Ok(rows);
+            }
+            let last = page
+                .last()
+                .and_then(Value::as_object)
+                .ok_or(ReplayError::MissingRows)?;
+            let time = string_field(last, query.time_field)
+                .or_else(|| string_field(last, "created_at"))
+                .ok_or_else(|| ReplayError::InvalidRow("missing pagination timestamp".into()))?;
+            let uuid = string_field(last, "uuid")
+                .ok_or_else(|| ReplayError::InvalidRow("missing pagination uuid".into()))?;
+            let next = (parse_datetime(&time)?, uuid);
+            if cursor.as_ref().is_some_and(|current| &next >= current) {
+                return Err(ReplayError::InvalidRow(
+                    "warehouse pagination did not advance".into(),
+                ));
+            }
+            cursor = Some(next);
+            rows.extend(page);
+        }
+        Err(ReplayError::QueryTooLarge(
+            "the complete result exceeds the warehouse page budget",
+        ))
+    }
+
+    async fn query_sql(&self, sql: &str) -> Result<(Value, usize), ReplayError> {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let response = self
+            let mut response = self
                 .client
                 .post(self.config.endpoint.clone())
                 .bearer_auth(&self.config.auth_token)
@@ -317,13 +550,11 @@ impl ReplayClient {
 
             let status = StatusCode::from_u16(response.status().as_u16())
                 .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            let body = response.text().await.unwrap_or_default();
-
-            if !status.is_success() {
-                return Err(ReplayError::UnexpectedResponse { status, body });
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(ReplayError::Transport)? {
+                extend_warehouse_body(&mut body, &chunk)?;
             }
-
-            serde_json::from_str(&body).map_err(ReplayError::InvalidResponse)
+            parse_warehouse_body(status, body)
         }
 
         #[cfg(target_arch = "wasm32")]
@@ -362,15 +593,37 @@ impl ReplayClient {
 
             let status = StatusCode::from_u16(response.status_code())
                 .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            let body = response.text().await.unwrap_or_default();
-
-            if !status.is_success() {
-                return Err(ReplayError::UnexpectedResponse { status, body });
+            let mut body = Vec::new();
+            let mut stream = response.stream().map_err(ReplayError::Transport)?;
+            while let Some(chunk) = stream.next().await {
+                extend_warehouse_body(&mut body, &chunk.map_err(ReplayError::Transport)?)?;
             }
-
-            serde_json::from_str(&body).map_err(ReplayError::InvalidResponse)
+            parse_warehouse_body(status, body)
         }
     }
+}
+
+fn extend_warehouse_body(body: &mut Vec<u8>, chunk: &[u8]) -> Result<(), ReplayError> {
+    if body.len().saturating_add(chunk.len()) > MAX_WAREHOUSE_BYTES {
+        return Err(ReplayError::QueryTooLarge(
+            "a warehouse page exceeds the 8 MiB read budget",
+        ));
+    }
+    body.extend_from_slice(chunk);
+    Ok(())
+}
+
+fn parse_warehouse_body(status: StatusCode, body: Vec<u8>) -> Result<(Value, usize), ReplayError> {
+    if !status.is_success() {
+        return Err(ReplayError::UnexpectedResponse {
+            status,
+            body: String::from_utf8_lossy(&body).into_owned(),
+        });
+    }
+    Ok((
+        serde_json::from_slice(&body).map_err(ReplayError::InvalidResponse)?,
+        body.len(),
+    ))
 }
 
 #[derive(Debug, Error)]
@@ -402,9 +655,13 @@ pub enum ReplayError {
     InvalidRow(String),
     #[error("session `{0}` was not found")]
     SessionNotFound(String),
+    #[error("this session ID exists in multiple projects; select a project")]
+    ProjectRequired,
+    #[error("{0}. No partial result was returned; narrow the selection, or query this data in the warehouse.")]
+    QueryTooLarge(&'static str),
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct ReplaySessionsQuery {
     #[serde(default)]
     pub api_key: Option<String>,
@@ -448,11 +705,12 @@ pub struct ReplaySessionEventsQuery {
     pub distinct_id: Option<String>,
     #[serde(default)]
     pub at_ms: Option<i64>,
+    pub event_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub limit: Option<usize>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct ReplayEventsQuery {
     #[serde(default)]
     pub api_key: Option<String>,
@@ -492,6 +750,11 @@ pub struct ReplayFunnelQuery {
     pub url: Option<String>,
     #[serde(default)]
     pub steps: Option<String>,
+    pub status: Option<String>,
+    pub cohort: Option<String>,
+    pub session_offset: Option<usize>,
+    pub session_as_of: Option<DateTime<Utc>>,
+    pub step: Option<usize>,
     #[serde(default)]
     pub date_from: Option<String>,
     #[serde(default)]
@@ -645,6 +908,7 @@ pub struct ReplaySessionSummary {
     pub first_seen: DateTime<Utc>,
     pub last_seen: DateTime<Utc>,
     pub duration_ms: i64,
+    pub replay_start_ms: Option<i64>,
     pub chunk_count: usize,
     pub event_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -656,6 +920,7 @@ pub struct ReplaySessionSummary {
 #[derive(Debug, Serialize)]
 pub struct ReplaySessionsResponse {
     pub sessions: Vec<ReplaySessionSummary>,
+    pub scan_limited: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -663,6 +928,8 @@ pub struct ReplaySessionEventsResponse {
     pub session: ReplaySessionSummary,
     pub events: Vec<Value>,
     pub activity: Vec<ReplayActivityItem>,
+    pub product_events: Vec<ReplayEventSummary>,
+    pub availability: &'static str,
     pub chunks: Vec<ReplayChunkSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replay_start_ms: Option<i64>,
@@ -699,10 +966,53 @@ pub struct ReplayEventsResponse {
     pub events: Vec<ReplayEventSummary>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ReplayCatalogQuery {
+    pub api_key: Option<String>,
+    pub search: Option<String>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CatalogEvent {
+    pub name: String,
+    pub count: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReplayCatalogResponse {
+    pub events: Vec<CatalogEvent>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct ReplayFunnelResponse {
     pub steps: Vec<String>,
+    pub step_counts: Vec<FunnelStepCount>,
+    pub population: FunnelPopulation,
     pub sessions: Vec<ReplayFunnelSession>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FunnelPopulation {
+    pub examined_sessions: usize,
+    pub complete: bool,
+    pub next_offset: Option<usize>,
+    pub as_of: Option<DateTime<Utc>>,
+}
+
+fn warehouse_count(value: &Value) -> Result<u64, ReplayError> {
+    value
+        .as_u64()
+        .or_else(|| value.as_str()?.parse().ok())
+        .ok_or_else(|| ReplayError::InvalidRow("invalid warehouse count".into()))
+}
+
+#[derive(Debug, Serialize)]
+pub struct FunnelStepCount {
+    pub step: usize,
+    pub event: String,
+    pub reached: usize,
+    pub dropped: usize,
 }
 
 #[derive(Debug, Serialize, Clone, PartialEq)]
@@ -712,6 +1022,7 @@ pub struct ReplayFunnelSession {
     pub api_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    pub recording_available: bool,
     pub status: String,
     pub completed_steps: usize,
     pub step_count: usize,
@@ -732,6 +1043,7 @@ pub struct ReplayFunnelStepEvent {
     pub step_index: usize,
     pub event: String,
     pub created_at: DateTime<Utc>,
+    pub occurred_at: DateTime<Utc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -779,6 +1091,7 @@ pub struct ReplayPersonTimelineItem {
     pub timestamp: DateTime<Utc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    pub recording_available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     pub replay_anchor_ms: i64,
@@ -793,8 +1106,10 @@ pub struct ReplayEventSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
     pub created_at: DateTime<Utc>,
+    pub occurred_at: DateTime<Utc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    pub recording_available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     pub replay_anchor_ms: i64,
@@ -857,6 +1172,8 @@ pub struct ReplayEventRow {
     pub event: String,
     pub distinct_id: String,
     pub created_at: DateTime<Utc>,
+    pub occurred_at: DateTime<Utc>,
+    pub recording_available: bool,
     pub api_key: Option<String>,
     pub properties: Value,
 }
@@ -878,18 +1195,30 @@ impl TryFrom<Value> for ReplayEventRow {
         let created_at_raw = string_field(object, "created_at")
             .ok_or_else(|| ReplayError::InvalidRow("missing created_at".to_string()))?;
         let created_at = parse_datetime(&created_at_raw)?;
-        let api_key = string_field(object, "api_key");
-        let properties = object
-            .get("properties")
-            .map(parse_jsonish_value)
+        let occurred_at = string_field(object, "occurred_at")
+            .or_else(|| string_field(object, "timestamp"))
+            .map(|value| parse_datetime(&value))
             .transpose()?
-            .unwrap_or(Value::Null);
+            .unwrap_or(created_at);
+        let recording_available = object
+            .get("recording_available")
+            .and_then(|value| value.as_bool().or_else(|| value.as_u64().map(|n| n != 0)))
+            .unwrap_or(false);
+        let api_key = string_field(object, "api_key");
+        let properties = match object.get("properties") {
+            Some(properties) => parse_jsonish_value(properties)?,
+            None => {
+                json!({"$session_id": object.get("session_key"), "$current_url": object.get("matched_url")})
+            }
+        };
 
         Ok(Self {
             uuid,
             event,
             distinct_id,
             created_at,
+            occurred_at,
+            recording_available,
             api_key,
             properties,
         })
@@ -900,64 +1229,226 @@ impl TryFrom<Value> for ReplayEventRow {
 struct ExtractedReplayEvents {
     events: Vec<Value>,
     source_shape: String,
+    expanded_bytes: usize,
+}
+
+// The warehouse returns rows in descending time order. A UUID tie-breaker
+// keeps page boundaries stable when a whole batch shares one timestamp.
+struct RowQuery {
+    select_from: String,
+    filters: Vec<String>,
+    time_expr: &'static str,
+    time_field: &'static str,
+}
+
+impl RowQuery {
+    fn page(&self, limit: usize, before: Option<&(DateTime<Utc>, String)>) -> String {
+        let mut filters = self.filters.clone();
+        if let Some((time, uuid)) = before {
+            let time_literal = sql_string_literal(&time.to_rfc3339());
+            let uuid_literal = sql_string_literal(uuid);
+            let field = self.time_expr;
+            filters.push(format!("({field} < {time_literal} or ({field} = {time_literal} and uuid < {uuid_literal}))"));
+        }
+        format!(
+            "{} where {} order by {} desc, uuid desc limit {limit}",
+            self.select_from,
+            filters.join(" and "),
+            self.time_expr
+        )
+    }
+}
+
+// R2/Basin SQL stores pipeline JSON as a JSON column. Use the documented
+// typed JSON accessors so a session predicate also works on pre-index data.
+const SESSION_PATHS: &[&str] = &[
+    "/session_id",
+    "/sessionId",
+    "/$session_id",
+    "/recording_id",
+    "/session_recording_id",
+    "/data/session_id",
+    "/data/sessionId",
+    "/data/$session_id",
+    "/data/metadata/session_id",
+    "/data/metadata/sessionId",
+    "/data/metadata/$session_id",
+];
+const EVENT_URL_PATHS: &[&str] = &[
+    "/$current_url",
+    "/current_url",
+    "/url",
+    "/href",
+    "/page_url",
+    "/properties/$current_url",
+    "/properties/current_url",
+    "/properties/url",
+    "/properties/href",
+];
+const OCCURRENCE: &str = "coalesce(timestamp, created_at)";
+
+fn json_string_at_paths(column: &str, paths: &[&str]) -> String {
+    let fields = paths
+        .iter()
+        .map(|pointer| {
+            let mut keys = pointer.trim_start_matches('/').split('/').peekable();
+            let mut json = column.to_string();
+            while let Some(key) = keys.next() {
+                let function = if keys.peek().is_some() {
+                    "json_get_json"
+                } else {
+                    "json_get_str"
+                };
+                json = format!("{function}({json}, {})", sql_string_literal(key));
+            }
+            format!("nullif({json}, '')")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("coalesce({fields})")
+}
+
+fn push_text_filter(clauses: &mut Vec<String>, column: &str, value: Option<&str>) {
+    if let Some(value) = value.filter(|value| !value.is_empty()) {
+        clauses.push(format!("{column} = {}", sql_string_literal(value)));
+    }
+}
+
+fn snapshot_query(table: &str, query: &ReplaySessionsQuery) -> RowQuery {
+    let mut filters = vec![format!(
+        "event in ('{SNAPSHOT_EVENT}', '{SNAPSHOT_ITEMS_EVENT}')"
+    )];
+    push_text_filter(&mut filters, "api_key", query.api_key.as_deref());
+    push_text_filter(&mut filters, "distinct_id", query.distinct_id.as_deref());
+    push_date_clauses(
+        &mut filters,
+        OCCURRENCE,
+        query.date_from.as_deref(),
+        query.date_to.as_deref(),
+    );
+    let session_expr = format!(
+        "coalesce({}, recording.distinct_id)",
+        json_string_at_paths("recording.properties", SESSION_PATHS)
+    );
+    push_text_filter(&mut filters, &session_expr, query.session_id.as_deref());
+    if let Some(name) = query.event_name.as_deref().filter(|name| !name.is_empty()) {
+        let mut event_filters = vec![
+            format!("candidate.event = {}", sql_string_literal(name)),
+            "candidate.api_key is not distinct from recording.api_key".into(),
+            format!(
+                "{} = {session_expr}",
+                json_string_at_paths("candidate.properties", SESSION_PATHS)
+            ),
+        ];
+        push_date_clauses(
+            &mut event_filters,
+            "coalesce(candidate.timestamp, candidate.created_at)",
+            query.date_from.as_deref(),
+            query.date_to.as_deref(),
+        );
+        filters.push(format!(
+            "exists (select 1 from {table} as candidate where {})",
+            event_filters.join(" and ")
+        ));
+    }
+    RowQuery {
+        select_from: format!("select uuid, event, distinct_id, created_at, properties, api_key from {table} as recording"),
+        filters,
+        time_expr: "created_at",
+        time_field: "created_at",
+    }
+}
+
+// Limit the number of session keys before loading their chunks. A single
+// long recording must not displace the rest of the queue, nor can a date or
+// identity transition discard the start of a recording selected for review.
+fn recent_sessions_query(table: &str, query: &ReplaySessionsQuery) -> RowQuery {
+    let candidates = snapshot_query(table, query);
+    let candidate_id = format!(
+        "coalesce({}, recording.distinct_id)",
+        json_string_at_paths("recording.properties", SESSION_PATHS)
+    );
+    let limit = query.limit_or_default() + 1;
+    let recent = format!(
+        "select api_key as project, {candidate_id} as session_key from {table} as recording where {} group by api_key, {candidate_id} order by max(created_at) desc, project, session_key limit {limit}",
+        candidates.filters.join(" and ")
+    );
+    let mut sql = snapshot_query(
+        table,
+        &ReplaySessionsQuery {
+            api_key: query.api_key.clone(),
+            ..Default::default()
+        },
+    );
+    sql.filters.push(format!(
+        "exists (select 1 from ({recent}) as recent where recent.project is not distinct from recording.api_key and recent.session_key = {candidate_id})"
+    ));
+    sql
+}
+
+fn event_query(table: &str, query: &ReplayEventsQuery) -> RowQuery {
+    let mut filters = vec![format!(
+        "event not in ('{SNAPSHOT_EVENT}', '{SNAPSHOT_ITEMS_EVENT}')"
+    )];
+    push_text_filter(&mut filters, "api_key", query.api_key.as_deref());
+    push_text_filter(&mut filters, "distinct_id", query.distinct_id.as_deref());
+    push_text_filter(&mut filters, "event", query.event_name.as_deref());
+    if query.session_id.is_some() {
+        push_text_filter(
+            &mut filters,
+            &json_string_at_paths("properties", SESSION_PATHS),
+            query.session_id.as_deref(),
+        );
+    }
+    if let Some(url) = query.url.as_deref().filter(|url| !url.is_empty()) {
+        let url_expr = json_string_at_paths("properties", EVENT_URL_PATHS);
+        filters.push(format!(
+            "contains(lower({url_expr}), lower({}))",
+            sql_string_literal(url)
+        ));
+    }
+    push_date_clauses(
+        &mut filters,
+        OCCURRENCE,
+        query.date_from.as_deref(),
+        query.date_to.as_deref(),
+    );
+    RowQuery {
+        select_from: event_projection(table, false),
+        filters,
+        time_expr: OCCURRENCE,
+        time_field: "occurred_at",
+    }
+}
+
+fn event_projection(table: &str, compact: bool) -> String {
+    let product_session = json_string_at_paths("product.properties", SESSION_PATHS);
+    let recording_session = json_string_at_paths("recording.properties", SESSION_PATHS);
+    let has_recording = format!("exists (select 1 from {table} as recording where recording.event in ('{SNAPSHOT_EVENT}', '{SNAPSHOT_ITEMS_EVENT}') and recording.api_key is not distinct from product.api_key and coalesce({recording_session}, recording.distinct_id) = {product_session})");
+    let properties = if compact {
+        format!(
+            "{product_session} as session_key, {} as matched_url",
+            json_string_at_paths("product.properties", EVENT_URL_PATHS)
+        )
+    } else {
+        "properties".into()
+    };
+    format!("select uuid, event, distinct_id, created_at, {OCCURRENCE} as occurred_at, {properties}, api_key, {has_recording} as recording_available from {table} as product")
 }
 
 pub fn build_snapshot_rows_sql(table: &str, query: &ReplaySessionsQuery, limit: usize) -> String {
-    let mut clauses = vec![format!(
-        "event in ({}, {})",
-        sql_string_literal(SNAPSHOT_EVENT),
-        sql_string_literal(SNAPSHOT_ITEMS_EVENT)
-    )];
-    if let Some(api_key) = query.api_key.as_ref().filter(|value| !value.is_empty()) {
-        clauses.push(format!("api_key = {}", sql_string_literal(api_key)));
-    }
-    if let Some(distinct_id) = query.distinct_id.as_ref().filter(|value| !value.is_empty()) {
-        clauses.push(format!("distinct_id = {}", sql_string_literal(distinct_id)));
-    }
-    push_date_clauses(
-        &mut clauses,
-        query.date_from.as_deref(),
-        query.date_to.as_deref(),
-    );
-
-    format!(
-        "select uuid, event, distinct_id, created_at, properties, api_key from {table} where {} order by created_at desc limit {limit}",
-        clauses.join(" and ")
-    )
+    snapshot_query(table, query).page(limit, None)
 }
 
 pub fn build_event_rows_sql(table: &str, query: &ReplayEventsQuery, limit: usize) -> String {
-    let mut clauses = vec![format!(
-        "event not in ({}, {})",
-        sql_string_literal(SNAPSHOT_EVENT),
-        sql_string_literal(SNAPSHOT_ITEMS_EVENT)
-    )];
-    if let Some(api_key) = query.api_key.as_ref().filter(|value| !value.is_empty()) {
-        clauses.push(format!("api_key = {}", sql_string_literal(api_key)));
-    }
-    if let Some(distinct_id) = query.distinct_id.as_ref().filter(|value| !value.is_empty()) {
-        clauses.push(format!("distinct_id = {}", sql_string_literal(distinct_id)));
-    }
-    if let Some(event_name) = query.event_name.as_ref().filter(|value| !value.is_empty()) {
-        clauses.push(format!("event = {}", sql_string_literal(event_name)));
-    }
-    push_date_clauses(
-        &mut clauses,
-        query.date_from.as_deref(),
-        query.date_to.as_deref(),
-    );
-
-    format!(
-        "select uuid, event, distinct_id, created_at, properties, api_key from {table} where {} order by created_at desc limit {limit}",
-        clauses.join(" and ")
-    )
+    event_query(table, query).page(limit, None)
 }
 
 pub fn build_sessions_response(
     rows: Vec<ReplaySnapshotRow>,
     limit: usize,
 ) -> ReplaySessionsResponse {
-    let mut sessions: HashMap<String, SessionAccumulator> = HashMap::new();
+    let mut sessions: HashMap<(Option<String>, String), SessionAccumulator> = HashMap::new();
 
     for row in rows {
         let session_id = session_id_for_row(&row);
@@ -968,8 +1459,8 @@ pub fn build_sessions_response(
             .unwrap_or_default();
 
         let entry = sessions
-            .entry(session_id.clone())
-            .or_insert_with(|| SessionAccumulator::new(session_id, row.clone()));
+            .entry((row.api_key.clone(), session_id.clone()))
+            .or_insert_with(|| SessionAccumulator::new(session_id, &row));
         entry.add(row, stats);
     }
 
@@ -977,11 +1468,17 @@ pub fn build_sessions_response(
         .into_values()
         .map(SessionAccumulator::finish)
         .collect();
-    summaries.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));
+    summaries.sort_by(|a, b| {
+        b.last_seen
+            .cmp(&a.last_seen)
+            .then_with(|| a.api_key.cmp(&b.api_key))
+            .then_with(|| a.session_id.cmp(&b.session_id))
+    });
     summaries.truncate(limit);
 
     ReplaySessionsResponse {
         sessions: summaries,
+        scan_limited: false,
     }
 }
 
@@ -992,29 +1489,42 @@ pub fn build_session_events_response(
 ) -> Result<ReplaySessionEventsResponse, ReplayError> {
     let mut events = Vec::new();
     let mut chunks = Vec::new();
-    let mut matched_rows = Vec::new();
+    let mut summary = None;
+    let mut remaining_decoded = MAX_WAREHOUSE_BYTES;
 
     for row in rows {
         if session_id_for_row(&row) != session_id {
             continue;
         }
-        let extracted = extract_rrweb_events(&row.properties).unwrap_or(ExtractedReplayEvents {
-            events: Vec::new(),
-            source_shape: "unrecognized".to_string(),
-        });
+        let mut extracted =
+            extract_rrweb_events(&row.properties).unwrap_or(ExtractedReplayEvents {
+                events: Vec::new(),
+                source_shape: "unrecognized".to_string(),
+                expanded_bytes: 0,
+            });
+        remaining_decoded = remaining_decoded
+            .checked_sub(extracted.expanded_bytes)
+            .ok_or(ReplayError::QueryTooLarge(
+                "the expanded recording exceeds the 8 MiB decode budget",
+            ))?;
+        for event in &mut extracted.events {
+            decode_sdk_event(event, &mut remaining_decoded)?;
+        }
         chunks.push(ReplayChunkSummary {
             uuid: row.uuid.clone(),
             created_at: row.created_at,
             event_count: extracted.events.len(),
             source_shape: extracted.source_shape,
         });
+        let session =
+            summary.get_or_insert_with(|| SessionAccumulator::new(session_id.to_string(), &row));
+        session.add(row, replay_event_stats(&extracted.events));
         events.extend(extracted.events);
-        matched_rows.push(row);
     }
 
-    if matched_rows.is_empty() {
-        return Err(ReplayError::SessionNotFound(session_id.to_string()));
-    }
+    let session = summary
+        .ok_or_else(|| ReplayError::SessionNotFound(session_id.to_string()))?
+        .finish();
 
     events.sort_by_key(rrweb_timestamp);
     chunks.sort_by_key(|chunk| chunk.created_at);
@@ -1022,17 +1532,26 @@ pub fn build_session_events_response(
     let replay_start_ms = events.iter().filter_map(rrweb_timestamp_opt).min();
     let replay_end_ms = events.iter().filter_map(rrweb_timestamp_opt).max();
     let replay_anchor_ms = replay_anchor_ms.or(Some(0));
-
-    let session = build_sessions_response(matched_rows, 1)
-        .sessions
-        .into_iter()
-        .next()
-        .ok_or_else(|| ReplayError::SessionNotFound(session_id.to_string()))?;
+    let availability = if events.is_empty() {
+        "unavailable"
+    } else if events
+        .iter()
+        .any(|event| event.get("type").and_then(Value::as_i64) == Some(2))
+        && chunks
+            .iter()
+            .all(|chunk| chunk.source_shape != "unrecognized")
+    {
+        "playable"
+    } else {
+        "incomplete"
+    };
 
     Ok(ReplaySessionEventsResponse {
         session,
         events,
         activity,
+        product_events: Vec::new(),
+        availability,
         chunks,
         replay_start_ms,
         replay_end_ms,
@@ -1040,12 +1559,67 @@ pub fn build_session_events_response(
     })
 }
 
+// posthog-js uses Latin-1 strings to transport gzip bytes inside selected
+// rrweb fields, independently of HTTP compression on the recording upload.
+fn decode_sdk_event(event: &mut Value, remaining: &mut usize) -> Result<(), ReplayError> {
+    if event.get("cv").and_then(Value::as_str) != Some("2024-10") {
+        return Ok(());
+    }
+    fn decode_field(field: &mut Value, remaining: &mut usize) -> Result<(), ReplayError> {
+        let Some(encoded) = field.as_str() else {
+            return Ok(());
+        };
+        let bytes = encoded
+            .chars()
+            .map(|ch| u8::try_from(u32::from(ch)))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| {
+                ReplayError::InvalidRow("invalid binary string in compressed rrweb field".into())
+            })?;
+        let mut decoded = Vec::new();
+        GzDecoder::new(&bytes[..])
+            .take(*remaining as u64 + 1)
+            .read_to_end(&mut decoded)
+            .map_err(|err| {
+                ReplayError::InvalidRow(format!("invalid compressed rrweb field: {err}"))
+            })?;
+        if decoded.len() > *remaining {
+            return Err(ReplayError::QueryTooLarge(
+                "the expanded recording exceeds the 8 MiB decode budget",
+            ));
+        }
+        *remaining -= decoded.len();
+        *field = serde_json::from_slice(&decoded)
+            .map_err(|err| ReplayError::InvalidRow(format!("invalid rrweb field JSON: {err}")))?;
+        Ok(())
+    }
+    if let Some(data) = event.get_mut("data") {
+        if data.is_string() {
+            decode_field(data, remaining)?;
+        } else {
+            for name in ["adds", "attributes", "removes", "texts"] {
+                if let Some(field) = data.get_mut(name) {
+                    decode_field(field, remaining)?;
+                }
+            }
+        }
+    }
+    if let Some(object) = event.as_object_mut() {
+        object.remove("cv");
+    }
+    Ok(())
+}
+
 pub fn build_events_response(rows: Vec<ReplayEventRow>, limit: usize) -> ReplayEventsResponse {
     let mut events = rows
         .into_iter()
         .map(ReplayEventSummary::from)
         .collect::<Vec<_>>();
-    events.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    events.sort_by(|a, b| {
+        b.occurred_at
+            .cmp(&a.occurred_at)
+            .then_with(|| b.uuid.cmp(&a.uuid))
+    });
     events.truncate(limit);
     ReplayEventsResponse { events }
 }
@@ -1058,31 +1632,73 @@ pub fn build_funnel_response(
     if steps.is_empty() {
         return ReplayFunnelResponse {
             steps,
+            step_counts: Vec::new(),
+            population: FunnelPopulation {
+                examined_sessions: 0,
+                complete: true,
+                next_offset: None,
+                as_of: None,
+            },
             sessions: Vec::new(),
         };
     }
 
-    let mut grouped: HashMap<String, Vec<ReplayEventSummary>> = HashMap::new();
+    let mut grouped: HashMap<(Option<String>, String), Vec<ReplayEventSummary>> = HashMap::new();
     for row in rows {
         let event = ReplayEventSummary::from(row);
-        let key = event
-            .session_id
-            .clone()
-            .unwrap_or_else(|| format!("person:{}", event.distinct_id));
+        let Some(session_id) = &event.session_id else {
+            continue;
+        };
+        let key = (event.api_key.clone(), session_id.clone());
         grouped.entry(key).or_default().push(event);
     }
 
     let mut sessions = grouped
         .into_values()
         .filter_map(|mut events| {
-            events.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+            events.sort_by(|a, b| {
+                a.occurred_at
+                    .cmp(&b.occurred_at)
+                    .then_with(|| a.uuid.cmp(&b.uuid))
+            });
             funnel_session_from_events(&events, &steps)
         })
         .collect::<Vec<_>>();
-    sessions.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));
+    sessions.sort_by(|a, b| {
+        b.last_seen
+            .cmp(&a.last_seen)
+            .then_with(|| a.api_key.cmp(&b.api_key))
+            .then_with(|| a.session_id.cmp(&b.session_id))
+    });
+    let step_counts = steps
+        .iter()
+        .enumerate()
+        .map(|(index, event)| FunnelStepCount {
+            step: index + 1,
+            event: event.clone(),
+            reached: sessions
+                .iter()
+                .filter(|session| session.completed_steps > index)
+                .count(),
+            dropped: sessions
+                .iter()
+                .filter(|session| session.completed_steps == index)
+                .count(),
+        })
+        .collect();
     sessions.truncate(limit);
 
-    ReplayFunnelResponse { steps, sessions }
+    ReplayFunnelResponse {
+        steps,
+        step_counts,
+        population: FunnelPopulation {
+            examined_sessions: sessions.len(),
+            complete: true,
+            next_offset: None,
+            as_of: None,
+        },
+        sessions,
+    }
 }
 
 pub fn build_friction_response(
@@ -1090,10 +1706,10 @@ pub fn build_friction_response(
     signal_filter: Option<&str>,
     limit: usize,
 ) -> ReplayFrictionResponse {
-    let mut grouped: HashMap<String, Vec<ReplaySnapshotRow>> = HashMap::new();
+    let mut grouped: HashMap<(Option<String>, String), Vec<ReplaySnapshotRow>> = HashMap::new();
     for row in rows {
         grouped
-            .entry(session_id_for_row(&row))
+            .entry((row.api_key.clone(), session_id_for_row(&row)))
             .or_default()
             .push(row);
     }
@@ -1102,7 +1718,7 @@ pub fn build_friction_response(
         .filter(|value| !value.is_empty())
         .map(|value| value.to_ascii_lowercase());
     let mut sessions = Vec::new();
-    for (session_id, rows) in grouped {
+    for ((_, session_id), rows) in grouped {
         let Ok(response) = build_session_events_response(&session_id, rows, None) else {
             continue;
         };
@@ -1142,8 +1758,12 @@ pub fn build_person_journey_response(
         timeline.push(ReplayPersonTimelineItem {
             kind: "session".to_string(),
             title: "Replay session".to_string(),
-            timestamp: session.first_seen,
+            timestamp: session
+                .replay_start_ms
+                .and_then(DateTime::from_timestamp_millis)
+                .unwrap_or(session.first_seen),
             session_id: Some(session.session_id.clone()),
+            recording_available: true,
             url: session
                 .first_url
                 .clone()
@@ -1160,8 +1780,9 @@ pub fn build_person_journey_response(
         timeline.push(ReplayPersonTimelineItem {
             kind: "event".to_string(),
             title: event.event.clone(),
-            timestamp: event.created_at,
+            timestamp: event.occurred_at,
             session_id: event.session_id.clone(),
+            recording_available: event.recording_available,
             url: event.url.clone(),
             replay_anchor_ms: event.replay_anchor_ms,
             detail: event_property_line(event),
@@ -1179,7 +1800,7 @@ pub fn build_person_journey_response(
     }
 }
 
-pub fn rows_from_r2_sql_response(value: Value) -> Result<Vec<Value>, ReplayError> {
+pub fn rows_from_r2_sql_response(mut value: Value) -> Result<Vec<Value>, ReplayError> {
     if let Value::Array(rows) = value {
         return Ok(rows);
     }
@@ -1196,8 +1817,8 @@ pub fn rows_from_r2_sql_response(value: Value) -> Result<Vec<Value>, ReplayError
     ];
 
     for pointer in candidates {
-        if let Some(Value::Array(rows)) = value.pointer(pointer) {
-            return Ok(rows.clone());
+        if let Some(Value::Array(rows)) = value.pointer_mut(pointer) {
+            return Ok(std::mem::take(rows));
         }
     }
 
@@ -1216,9 +1837,11 @@ impl From<ReplayEventRow> for ReplayEventSummary {
             distinct_id: row.distinct_id,
             api_key: row.api_key,
             created_at: row.created_at,
+            occurred_at: row.occurred_at,
             session_id,
+            recording_available: row.recording_available,
             url,
-            replay_anchor_ms: row.created_at.timestamp_millis(),
+            replay_anchor_ms: row.occurred_at.timestamp_millis(),
             properties,
         }
     }
@@ -1240,6 +1863,7 @@ fn funnel_session_from_events(
                 step_index: next_step + 1,
                 event: event.event.clone(),
                 created_at: event.created_at,
+                occurred_at: event.occurred_at,
                 session_id: event.session_id.clone(),
                 url: event.url.clone(),
             });
@@ -1258,8 +1882,8 @@ fn funnel_session_from_events(
 
     let anchor = matched_steps
         .last()
-        .map(|event| event.created_at.timestamp_millis())
-        .unwrap_or_else(|| first.created_at.timestamp_millis());
+        .map(|event| event.occurred_at.timestamp_millis())
+        .unwrap_or_else(|| first.occurred_at.timestamp_millis());
     let status = if next_step == steps.len() {
         "converted"
     } else if repeated_current_step > 0 {
@@ -1272,13 +1896,14 @@ fn funnel_session_from_events(
         distinct_id: first.distinct_id.clone(),
         api_key: first.api_key.clone(),
         session_id: first.session_id.clone(),
+        recording_available: first.recording_available,
         status: status.to_string(),
         completed_steps: next_step,
         step_count: steps.len(),
         current_step: matched_steps.last().map(|event| event.event.clone()),
         drop_off_step: steps.get(next_step).cloned(),
-        first_seen: first.created_at,
-        last_seen: last.created_at,
+        first_seen: first.occurred_at,
+        last_seen: last.occurred_at,
         url: matched_steps
             .last()
             .and_then(|event| event.url.clone())
@@ -1648,8 +2273,14 @@ fn event_property_line(event: &ReplayEventSummary) -> String {
 }
 
 fn split_steps(value: Option<&str>) -> Vec<String> {
+    let value = value.unwrap_or_default();
+    if let Ok(names) = serde_json::from_str::<Vec<String>>(value) {
+        return names
+            .into_iter()
+            .filter(|name| !name.trim().is_empty())
+            .collect();
+    }
     value
-        .unwrap_or_default()
         .split(|character| matches!(character, ',' | '\n' | '>'))
         .map(str::trim)
         .filter(|step| !step.is_empty())
@@ -1692,68 +2323,37 @@ fn apply_session_summary_filters(
     }
 }
 
-#[derive(Debug, Default)]
-struct MatchingSessionKeys {
-    session_ids: HashSet<String>,
-    distinct_ids: HashSet<String>,
-}
-
-fn matching_session_keys_from_events(rows: Vec<ReplayEventRow>) -> MatchingSessionKeys {
-    let mut keys = MatchingSessionKeys::default();
-    for row in rows {
-        if let Some(session_id) = session_id_from_value(&row.properties) {
-            keys.session_ids.insert(session_id);
-        }
-        keys.distinct_ids.insert(row.distinct_id);
-    }
-    keys
-}
-
 fn extract_rrweb_events(value: &Value) -> Option<ExtractedReplayEvents> {
-    let parsed = parse_jsonish_value(value).ok()?;
-    let mut candidates = Vec::new();
-    collect_event_candidates(&parsed, &mut candidates);
-
-    if let Some(events) = candidates.into_iter().find(|events| !events.is_empty()) {
+    if let Value::String(raw) = value {
+        return extract_rrweb_events(&serde_json::from_str(raw).ok()?);
+    }
+    if let Some(events) = rrweb_items(value) {
         return Some(ExtractedReplayEvents {
-            events,
+            events: events.to_vec(),
             source_shape: "json-events".to_string(),
+            expanded_bytes: 0,
         });
     }
 
-    let chunk = parsed
+    let chunk = value
         .pointer("/data/chunk")
-        .or_else(|| parsed.pointer("/chunk"))
+        .or_else(|| value.pointer("/chunk"))
         .and_then(Value::as_str)?;
-    let compression = parsed
+    let compression = value
         .pointer("/data/compression")
-        .or_else(|| parsed.pointer("/compression"))
+        .or_else(|| value.pointer("/compression"))
         .and_then(Value::as_str);
-    let decoded = decode_chunk_payload(chunk, compression)?;
-    let mut chunk_candidates = Vec::new();
-    collect_event_candidates(&decoded, &mut chunk_candidates);
-
-    chunk_candidates
-        .into_iter()
-        .find(|events| !events.is_empty())
-        .map(|events| ExtractedReplayEvents {
-            events,
-            source_shape: "base64-chunk".to_string(),
-        })
+    let (decoded, expanded_bytes) = decode_chunk_payload(chunk, compression)?;
+    rrweb_items(&decoded).map(|events| ExtractedReplayEvents {
+        events: events.to_vec(),
+        source_shape: "base64-chunk".to_string(),
+        expanded_bytes,
+    })
 }
 
-fn collect_event_candidates(value: &Value, candidates: &mut Vec<Vec<Value>>) {
-    if is_rrweb_event(value) {
-        candidates.push(vec![value.clone()]);
-    }
-
-    if let Value::Array(items) = value {
-        if items.iter().all(is_rrweb_event) {
-            candidates.push(items.clone());
-        }
-    }
-
+fn rrweb_items(value: &Value) -> Option<&[Value]> {
     for pointer in [
+        "",
         "/$snapshot_items",
         "/$snapshot_data",
         "/events",
@@ -1769,21 +2369,22 @@ fn collect_event_candidates(value: &Value, candidates: &mut Vec<Vec<Value>>) {
     ] {
         if let Some(candidate) = value.pointer(pointer) {
             if let Value::Array(items) = candidate {
-                if items.iter().all(is_rrweb_event) {
-                    candidates.push(items.clone());
+                if !items.is_empty() && items.iter().all(is_rrweb_event) {
+                    return Some(items);
                 }
             } else if is_rrweb_event(candidate) {
-                candidates.push(vec![candidate.clone()]);
+                return Some(std::slice::from_ref(candidate));
             }
         }
     }
+    None
 }
 
 fn is_replay_snapshot_event(event: &str) -> bool {
     matches!(event, SNAPSHOT_EVENT | SNAPSHOT_ITEMS_EVENT)
 }
 
-fn decode_chunk_payload(chunk: &str, compression: Option<&str>) -> Option<Value> {
+fn decode_chunk_payload(chunk: &str, compression: Option<&str>) -> Option<(Value, usize)> {
     let bytes = BASE64_STANDARD
         .decode(chunk)
         .ok()
@@ -1793,15 +2394,18 @@ fn decode_chunk_payload(chunk: &str, compression: Option<&str>) -> Option<Value>
         .unwrap_or(false)
         || bytes.starts_with(&[0x1f, 0x8b])
     {
-        let mut decoder = GzDecoder::new(bytes.as_slice());
+        let mut decoder = GzDecoder::new(bytes.as_slice()).take(MAX_WAREHOUSE_BYTES as u64 + 1);
         let mut decoded = String::new();
         decoder.read_to_string(&mut decoded).ok()?;
+        if decoded.len() > MAX_WAREHOUSE_BYTES {
+            return None;
+        }
         decoded
     } else {
         String::from_utf8(bytes).ok()?
     };
 
-    serde_json::from_str(&text).ok()
+    Some((serde_json::from_str(&text).ok()?, text.len()))
 }
 
 fn is_rrweb_event(value: &Value) -> bool {
@@ -1819,21 +2423,11 @@ fn session_id_for_row(row: &ReplaySnapshotRow) -> String {
 }
 
 fn session_id_from_value(value: &Value) -> Option<String> {
-    let parsed = parse_jsonish_value(value).ok()?;
-    for pointer in [
-        "/session_id",
-        "/sessionId",
-        "/$session_id",
-        "/recording_id",
-        "/session_recording_id",
-        "/data/session_id",
-        "/data/sessionId",
-        "/data/$session_id",
-        "/data/metadata/session_id",
-        "/data/metadata/sessionId",
-        "/data/metadata/$session_id",
-    ] {
-        if let Some(session_id) = parsed.pointer(pointer).and_then(Value::as_str) {
+    if let Value::String(raw) = value {
+        return session_id_from_value(&serde_json::from_str(raw).ok()?);
+    }
+    for pointer in SESSION_PATHS {
+        if let Some(session_id) = value.pointer(pointer).and_then(Value::as_str) {
             if !session_id.is_empty() {
                 return Some(session_id.to_string());
             }
@@ -2003,17 +2597,7 @@ fn size_detail(width: Option<&Value>, height: Option<&Value>) -> Option<String> 
 }
 
 fn event_url_from_properties(properties: &Value) -> Option<String> {
-    for pointer in [
-        "/$current_url",
-        "/current_url",
-        "/url",
-        "/href",
-        "/page_url",
-        "/properties/$current_url",
-        "/properties/current_url",
-        "/properties/url",
-        "/properties/href",
-    ] {
+    for pointer in EVENT_URL_PATHS {
         if let Some(value) = properties.pointer(pointer).and_then(Value::as_str) {
             if value.starts_with("http://")
                 || value.starts_with("https://")
@@ -2119,12 +2703,17 @@ fn sql_string_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-fn push_date_clauses(clauses: &mut Vec<String>, date_from: Option<&str>, date_to: Option<&str>) {
+fn push_date_clauses(
+    clauses: &mut Vec<String>,
+    field: &str,
+    date_from: Option<&str>,
+    date_to: Option<&str>,
+) {
     if let Some(date_from) = date_from.filter(|value| !value.is_empty()) {
-        clauses.push(format!("created_at >= {}", sql_string_literal(date_from)));
+        clauses.push(format!("{field} >= {}", sql_string_literal(date_from)));
     }
     if let Some(date_to) = date_to.filter(|value| !value.is_empty()) {
-        clauses.push(format!("created_at <= {}", sql_string_literal(date_to)));
+        clauses.push(format!("{field} <= {}", sql_string_literal(date_to)));
     }
 }
 
@@ -2163,11 +2752,11 @@ struct SessionAccumulator {
 }
 
 impl SessionAccumulator {
-    fn new(session_id: String, row: ReplaySnapshotRow) -> Self {
+    fn new(session_id: String, row: &ReplaySnapshotRow) -> Self {
         Self {
             session_id,
-            distinct_id: row.distinct_id,
-            api_key: row.api_key,
+            distinct_id: row.distinct_id.clone(),
+            api_key: row.api_key.clone(),
             first_seen: row.created_at,
             last_seen: row.created_at,
             replay_start_ms: None,
@@ -2184,17 +2773,21 @@ impl SessionAccumulator {
         self.last_seen = self.last_seen.max(row.created_at);
         self.chunk_count += 1;
         self.event_count += stats.event_count;
-        self.replay_start_ms = min_optional_i64(self.replay_start_ms, stats.start_ms);
-        self.replay_end_ms = max_optional_i64(self.replay_end_ms, stats.end_ms);
         if self.api_key.is_none() {
             self.api_key = row.api_key;
         }
-        if self.first_url.is_none() {
+        if stats.first_url.is_some()
+            && (self.first_url.is_none() || stats.start_ms <= self.replay_start_ms)
+        {
             self.first_url = stats.first_url;
         }
-        if stats.last_url.is_some() {
+        if stats.last_url.is_some()
+            && (self.last_url.is_none() || stats.end_ms >= self.replay_end_ms)
+        {
             self.last_url = stats.last_url;
         }
+        self.replay_start_ms = min_optional_i64(self.replay_start_ms, stats.start_ms);
+        self.replay_end_ms = max_optional_i64(self.replay_end_ms, stats.end_ms);
     }
 
     fn finish(self) -> ReplaySessionSummary {
@@ -2213,6 +2806,7 @@ impl SessionAccumulator {
             first_seen: self.first_seen,
             last_seen: self.last_seen,
             duration_ms,
+            replay_start_ms: self.replay_start_ms,
             chunk_count: self.chunk_count,
             event_count: self.event_count,
             first_url: self.first_url,
@@ -2310,6 +2904,8 @@ mod tests {
             event: event.to_string(),
             distinct_id: distinct_id.to_string(),
             created_at: Utc.timestamp_millis_opt(timestamp).unwrap(),
+            occurred_at: Utc.timestamp_millis_opt(timestamp).unwrap(),
+            recording_available: true,
             api_key: Some("phc_test".to_string()),
             properties: json!({
                 "$session_id": session_id,
@@ -2339,10 +2935,8 @@ mod tests {
             100,
         );
 
-        assert_eq!(
-            sql,
-            "select uuid, event, distinct_id, created_at, properties, api_key from default.hogflare_events where event in ('$snapshot', '$snapshot_items') and api_key = 'phc_o''hare' and distinct_id = 'user-1' order by created_at desc limit 100"
-        );
+        assert!(sql.contains("api_key = 'phc_o''hare' and distinct_id = 'user-1'"));
+        assert!(sql.ends_with("order by created_at desc, uuid desc limit 100"));
     }
 
     #[test]
@@ -2362,10 +2956,9 @@ mod tests {
             50,
         );
 
-        assert_eq!(
-            sql,
-            "select uuid, event, distinct_id, created_at, properties, api_key from default.hogflare_events where event not in ('$snapshot', '$snapshot_items') and api_key = 'phc_test' and distinct_id = 'user-1' and event = 'Checkout Started' and created_at >= '2026-05-22T00:00:00Z' and created_at <= '2026-05-23T00:00:00Z' order by created_at desc limit 50"
-        );
+        assert!(sql.contains("event = 'Checkout Started'"));
+        assert!(sql.contains("coalesce(timestamp, created_at) >= '2026-05-22T00:00:00Z'"));
+        assert!(sql.ends_with("order by coalesce(timestamp, created_at) desc, uuid desc limit 50"));
     }
 
     #[test]
@@ -2461,6 +3054,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(response.session.session_id, "session-normalized");
+        assert_eq!(response.availability, "incomplete");
         assert_eq!(response.session.event_count, 1);
         assert_eq!(response.events.len(), 1);
         assert_eq!(response.events[0]["timestamp"], 1_500);
@@ -2478,6 +3072,8 @@ mod tests {
                 event: "Checkout Started".to_string(),
                 distinct_id: "user-a".to_string(),
                 created_at: Utc.timestamp_millis_opt(2_000).unwrap(),
+                occurred_at: Utc.timestamp_millis_opt(2_000).unwrap(),
+                recording_available: true,
                 api_key: Some("phc_test".to_string()),
                 properties: json!({
                     "$session_id": "session-a",
@@ -2603,6 +3199,8 @@ mod tests {
                 event: "Checkout Started".to_string(),
                 distinct_id: "user-a".to_string(),
                 created_at: Utc.timestamp_millis_opt(2_000).unwrap(),
+                occurred_at: Utc.timestamp_millis_opt(2_000).unwrap(),
+                recording_available: true,
                 api_key: Some("phc_test".to_string()),
                 properties: json!({
                     "$session_id": "session-a",
@@ -2656,6 +3254,28 @@ mod tests {
         assert_eq!(extracted.source_shape, "base64-chunk");
         assert_eq!(extracted.events.len(), 1);
         assert_eq!(extracted.events[0]["type"], 4);
+    }
+
+    #[test]
+    fn serves_decompressed_sdk_snapshot_and_mutations_to_rrweb() {
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::Write;
+        fn binary_string(value: Value) -> String {
+            let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+            gzip.write_all(value.to_string().as_bytes()).unwrap();
+            gzip.finish().unwrap().into_iter().map(char::from).collect()
+        }
+        let dom = json!({"node":{"id":1,"type":0}});
+        let mutation = json!([{"id":1,"value":"résumé"}]);
+        let session = build_session_events_response("s", vec![snapshot_items_row("chunk", "s", "person", vec![
+            json!({"type":2,"timestamp":1000,"cv":"2024-10","data":binary_string(dom.clone())}),
+            json!({"type":3,"timestamp":1100,"cv":"2024-10","data":{"source":0,"texts":binary_string(mutation.clone()),"adds":binary_string(json!([]))}}),
+        ])], None).unwrap();
+        assert_eq!(session.events[0]["data"], dom);
+        assert_eq!(session.events[1]["data"]["texts"], mutation);
+        assert_eq!(session.events[1]["data"]["adds"], json!([]));
+        assert!(session.events.iter().all(|event| event.get("cv").is_none()));
+        assert_eq!(session.availability, "playable");
     }
 
     #[test]

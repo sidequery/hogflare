@@ -5,7 +5,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use axum::{extract::State, http::StatusCode, routing::post, Json, Router};
 use hogflare::pipeline::PipelineClient;
 use reqwest::{Client, Url};
-use serde_json::{json, Value};
+use serde_json::Value;
 use tokio::{
     net::TcpListener,
     process::Command,
@@ -53,39 +53,39 @@ pub async fn spawn_pipeline_stub(
 pub async fn spawn_replay_sql_stub(
     rows: Vec<Value>,
 ) -> Result<(Url, mpsc::Receiver<String>, JoinHandle<()>), Box<dyn std::error::Error>> {
-    let (sender, receiver) = mpsc::channel(16);
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    #[derive(Clone)]
-    struct StubState {
-        rows: Vec<Value>,
-        sender: mpsc::Sender<String>,
-    }
-
-    async fn handle_query(
-        State(state): State<StubState>,
-        Json(payload): Json<Value>,
-    ) -> Json<Value> {
-        if let Some(query) = payload.get("query").and_then(Value::as_str) {
-            let _ = state.sender.send(query.to_string()).await;
-        }
-
-        Json(json!({ "result": { "rows": state.rows } }))
-    }
-
-    let app = Router::new()
-        .route("/", post(handle_query))
-        .with_state(StubState { rows, sender });
-
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let address = listener.local_addr()?;
-    let endpoint = Url::parse(&format!("http://{}/", address))?;
-
+    let script = r#"
+        import { serveReplayWarehouse } from './scripts/replay_demo_warehouse.mjs';
+        const rows = await Bun.stdin.json();
+        const server = serveReplayWarehouse(rows, 0, query => console.log(JSON.stringify(query)));
+        console.log(server.port);
+    "#;
+    let mut child = Command::new("bun")
+        .args(["--eval", script])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(&serde_json::to_vec(&rows)?).await?;
+    drop(input);
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let port = timeout(Duration::from_secs(10), lines.next_line())
+        .await??
+        .ok_or("replay warehouse fixture did not start")?;
+    let endpoint = Url::parse(&format!("http://127.0.0.1:{port}/"))?;
+    let (sender, receiver) = mpsc::channel(32);
     let handle = tokio::spawn(async move {
-        if let Err(err) = axum::serve(listener, app.into_make_service()).await {
-            eprintln!("replay sql stub terminated: {err}");
+        let _child = child;
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Ok(query) = serde_json::from_str::<String>(&line) {
+                let _ = sender.try_send(query);
+            }
         }
     });
-
     Ok((endpoint, receiver, handle))
 }
 

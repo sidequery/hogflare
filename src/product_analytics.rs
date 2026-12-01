@@ -6,7 +6,6 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
-#[cfg(not(target_arch = "wasm32"))]
 use serde_json::{json, Value};
 use thiserror::Error;
 
@@ -17,9 +16,29 @@ use tokio::{
     sync::Mutex,
 };
 
-#[derive(Debug, Clone)]
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub struct ProductAnalyticsConfig {
+#[derive(Clone)]
+pub enum ProductAnalyticsConfig {
+    #[cfg(not(target_arch = "wasm32"))]
+    Native(WarehouseConfig),
+    Remote {
+        endpoint: url::Url,
+        token: String,
+    },
+}
+
+impl std::fmt::Debug for ProductAnalyticsConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Native(_) => f.write_str("Native"),
+            Self::Remote { .. } => f.write_str("Remote"),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub struct WarehouseConfig {
     account_id: String,
     bucket_name: String,
     auth_token: String,
@@ -27,18 +46,19 @@ pub struct ProductAnalyticsConfig {
 }
 
 impl ProductAnalyticsConfig {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(
         account_id: String,
         bucket_name: String,
         auth_token: String,
         events_table: Option<String>,
     ) -> Self {
-        Self {
+        Self::Native(WarehouseConfig {
             account_id,
             bucket_name,
             auth_token,
             events_table: events_table.unwrap_or_else(|| "default.hogflare_events".to_string()),
-        }
+        })
     }
 }
 
@@ -63,27 +83,50 @@ impl ProductAnalyticsClient {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub async fn query(
         &self,
         query: ProductAnalyticsQuery,
     ) -> Result<ProductAnalyticsResponse, ProductAnalyticsError> {
+        let value = serde_json::to_value(query).map_err(ProductAnalyticsError::Serialize)?;
+        serde_json::from_value(self.execute(value).await?)
+            .map_err(ProductAnalyticsError::InvalidResponse)
+    }
+
+    pub async fn issue_query(&self, mut query: Value) -> Result<Value, ProductAnalyticsError> {
+        query["operation"] = json!("issues");
+        self.execute(query).await
+    }
+
+    pub async fn execute(&self, query: Value) -> Result<Value, ProductAnalyticsError> {
+        match &self.config {
+            ProductAnalyticsConfig::Remote { endpoint, token } => {
+                remote_query(endpoint, token, query).await
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            ProductAnalyticsConfig::Native(config) => self.native_query(config, query).await,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn native_query(
+        &self,
+        config: &WarehouseConfig,
+        mut payload_value: Value,
+    ) -> Result<Value, ProductAnalyticsError> {
         let request_id = self.request_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let mut payload_value =
-            serde_json::to_value(query).map_err(ProductAnalyticsError::Serialize)?;
         if let Value::Object(fields) = &mut payload_value {
             fields.insert("_request_id".to_string(), json!(request_id));
         }
         let payload =
             serde_json::to_string(&payload_value).map_err(ProductAnalyticsError::Serialize)?;
-        let runtime = SidemanticRuntimeConfig::from_config(&self.config);
+        let runtime = SidemanticRuntimeConfig::from_config(config);
         let mut worker = self.worker.lock().await;
         if worker
             .as_ref()
             .map(|existing| existing.runtime != runtime)
             .unwrap_or(true)
         {
-            *worker = Some(SidemanticWorker::start(runtime.clone(), &self.config).await?);
+            *worker = Some(SidemanticWorker::start(runtime.clone(), config).await?);
         }
 
         let active = worker
@@ -93,7 +136,7 @@ impl ProductAnalyticsClient {
             Ok(response) => Ok(response),
             Err(err) if err.should_restart_worker() => {
                 drop(worker.take());
-                let mut restarted = SidemanticWorker::start(runtime, &self.config).await?;
+                let mut restarted = SidemanticWorker::start(runtime, config).await?;
                 let response = restarted
                     .query(&payload, request_id)
                     .await
@@ -104,14 +147,76 @@ impl ProductAnalyticsClient {
             Err(err) => Err(err.into_product_analytics_error()),
         }
     }
+}
 
+async fn remote_query(
+    endpoint: &url::Url,
+    token: &str,
+    query: Value,
+) -> Result<Value, ProductAnalyticsError> {
+    let transport_error = |err: String| {
+        ProductAnalyticsError::Failed(format!("query service connection failed: {err}"))
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let (status, body) = {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(120))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| transport_error(e.to_string()))?;
+        let response = client
+            .post(endpoint.clone())
+            .bearer_auth(token)
+            .json(&query)
+            .send()
+            .await
+            .map_err(|e| transport_error(e.to_string()))?;
+        let status = response.status().as_u16();
+        (
+            status,
+            response
+                .text()
+                .await
+                .map_err(|e| transport_error(e.to_string()))?,
+        )
+    };
     #[cfg(target_arch = "wasm32")]
-    pub async fn query(
-        &self,
-        _query: ProductAnalyticsQuery,
-    ) -> Result<ProductAnalyticsResponse, ProductAnalyticsError> {
-        Err(ProductAnalyticsError::Unavailable)
+    let (status, body) = {
+        use worker::{
+            wasm_bindgen::JsValue, Fetch, Headers, Method, Request, RequestInit, RequestRedirect,
+        };
+        let headers = Headers::new();
+        headers
+            .set("content-type", "application/json")
+            .map_err(|e| transport_error(e.to_string()))?;
+        headers
+            .set("authorization", &format!("Bearer {token}"))
+            .map_err(|e| transport_error(e.to_string()))?;
+        let mut init = RequestInit::new();
+        init.with_method(Method::Post)
+            .with_headers(headers)
+            .with_redirect(RequestRedirect::Manual)
+            .with_body(Some(JsValue::from_str(&query.to_string())));
+        let request = Request::new_with_init(endpoint.as_str(), &init)
+            .map_err(|e| transport_error(e.to_string()))?;
+        let mut response = Fetch::Request(request)
+            .send()
+            .await
+            .map_err(|e| transport_error(e.to_string()))?;
+        (
+            response.status_code(),
+            response
+                .text()
+                .await
+                .map_err(|e| transport_error(e.to_string()))?,
+        )
+    };
+    if !(200..300).contains(&status) {
+        return Err(ProductAnalyticsError::Failed(format!(
+            "query service returned HTTP {status}"
+        )));
     }
+    serde_json::from_str(&body).map_err(ProductAnalyticsError::InvalidResponse)
 }
 
 #[derive(Debug, Error)]
@@ -125,14 +230,11 @@ pub enum ProductAnalyticsError {
     Process(#[source] std::io::Error),
     #[error("sidemantic analytics failed: {0}")]
     Failed(String),
-    #[error("sidemantic analytics requires the native runtime")]
-    #[cfg(target_arch = "wasm32")]
-    Unavailable,
     #[error("invalid sidemantic analytics response: {0}")]
     InvalidResponse(#[source] serde_json::Error),
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 pub struct ProductAnalyticsQuery {
     #[serde(default)]
     pub api_key: Option<String>,
@@ -160,6 +262,13 @@ pub struct ProductAnalyticsQuery {
     pub semantic_filters: Option<String>,
     #[serde(default)]
     pub panel: Option<String>,
+    pub property_key: Option<String>,
+    pub property_value: Option<String>,
+    pub breakdown_property: Option<String>,
+    pub breakdown_value: Option<String>,
+    pub bucket_from: Option<String>,
+    pub bucket_to: Option<String>,
+    pub compare_previous: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
@@ -168,6 +277,19 @@ pub struct ProductAnalyticsResponse {
     pub summary: Vec<ProductAnalyticsMetric>,
     pub series: Vec<ProductAnalyticsSeriesPoint>,
     pub breakdowns: Vec<ProductAnalyticsBreakdown>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contributors: Vec<ProductAnalyticsContributor>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_more: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
+pub struct ProductAnalyticsContributor {
+    pub distinct_id: String,
+    pub session_id: Option<String>,
+    pub event: String,
+    pub created_at: String,
+    pub identity_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
@@ -187,6 +309,8 @@ pub struct ProductAnalyticsMetric {
     pub model: String,
     pub metric: String,
     pub semantic_ref: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_value: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
@@ -197,6 +321,8 @@ pub struct ProductAnalyticsSeriesPoint {
     pub session_count: usize,
     pub recordings: usize,
     pub focused_value: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_value: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
@@ -221,6 +347,7 @@ pub struct ProductAnalyticsBreakdownRow {
 #[derive(Clone, PartialEq, Eq)]
 struct SidemanticRuntimeConfig {
     manifest_dir: PathBuf,
+    python: Option<PathBuf>,
     script_path: PathBuf,
     model_dir: String,
     persons_table: String,
@@ -228,8 +355,10 @@ struct SidemanticRuntimeConfig {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl SidemanticRuntimeConfig {
-    fn from_config(config: &ProductAnalyticsConfig) -> Self {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    fn from_config(config: &WarehouseConfig) -> Self {
+        let manifest_dir = std::env::var_os("HOGFLARE_APP_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         let script_path = std::env::var("HOGFLARE_ANALYTICS_SIDEMANTIC_SCRIPT")
             .map(PathBuf::from)
             .unwrap_or_else(|_| manifest_dir.join("scripts/product_analytics_sidemantic.py"));
@@ -240,6 +369,7 @@ impl SidemanticRuntimeConfig {
 
         Self {
             manifest_dir,
+            python: std::env::var_os("HOGFLARE_ANALYTICS_PYTHON").map(PathBuf::from),
             script_path,
             model_dir,
             persons_table,
@@ -259,11 +389,17 @@ struct SidemanticWorker {
 impl SidemanticWorker {
     async fn start(
         runtime: SidemanticRuntimeConfig,
-        config: &ProductAnalyticsConfig,
+        config: &WarehouseConfig,
     ) -> Result<Self, ProductAnalyticsError> {
-        let mut child = Command::new("uv")
-            .arg("run")
-            .arg("--script")
+        let mut command = match &runtime.python {
+            Some(python) => Command::new(python),
+            None => {
+                let mut command = Command::new("uv");
+                command.args(["run", "--script"]);
+                command
+            }
+        };
+        let mut child = command
             .arg(&runtime.script_path)
             .arg("--serve")
             .current_dir(&runtime.manifest_dir)
@@ -305,7 +441,7 @@ impl SidemanticWorker {
         &mut self,
         payload: &str,
         request_id: u64,
-    ) -> Result<ProductAnalyticsResponse, SidemanticWorkerError> {
+    ) -> Result<Value, SidemanticWorkerError> {
         self.stdin
             .write_all(payload.as_bytes())
             .await
@@ -364,7 +500,7 @@ impl Drop for SidemanticWorker {
 struct SidemanticWorkerEnvelope {
     ok: bool,
     request_id: Option<u64>,
-    result: Option<ProductAnalyticsResponse>,
+    result: Option<Value>,
     error: Option<String>,
 }
 

@@ -6,6 +6,11 @@ compatibility_date = "2025-01-09"
 CLOUDFLARE_PIPELINE_ENDPOINT = "https://<stream-id>.ingest.cloudflare.com"
 CLOUDFLARE_PERSONS_PIPELINE_ENDPOINT = "https://<persons-stream-id>.ingest.cloudflare.com"
 CLOUDFLARE_PIPELINE_TIMEOUT_SECS = "10"
+# Bind reviewer reads and ingestion to one real project token before serving customer data.
+# POSTHOG_API_KEY = "phc_your_project"
+# HOGFLARE_QUERY_URL = "https://query.example.com"
+# POSTHOG_SESSION_RECORDING_ENDPOINT = "/s/"
+# Store HOGFLARE_QUERY_TOKEN and HOGFLARE_REVIEWER_PASSWORD as Worker secrets.
 # Optional replay UI Iceberg query config. Store HOGFLARE_REPLAY_R2_SQL_TOKEN as a secret.
 # HOGFLARE_REPLAY_ACCOUNT_ID = "<cloudflare-account-id>"
 # HOGFLARE_REPLAY_BUCKET = "<r2-bucket-name>"
@@ -23,6 +28,14 @@ class_name = "PersonIdCounterDurableObject"
 name = "GROUPS"
 class_name = "GroupDurableObject"
 
+[[durable_objects.bindings]]
+name = "INSIGHTS"
+class_name = "InsightDurableObject"
+
+[[durable_objects.bindings]]
+name = "FLAG_CONFIG"
+class_name = "FlagConfigDurableObject"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["PersonDurableObject"]
@@ -30,3 +43,7 @@ new_sqlite_classes = ["PersonDurableObject"]
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["PersonIdCounterDurableObject", "GroupDurableObject"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["InsightDurableObject", "FlagConfigDurableObject"]

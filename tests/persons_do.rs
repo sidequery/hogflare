@@ -1,5 +1,9 @@
 #[path = "helpers/mod.rs"]
 mod helpers;
+#[path = "helpers/lifecycle_worker.rs"]
+mod lifecycle_worker;
+#[path = "helpers/query_worker.rs"]
+mod query_worker;
 
 use helpers::spawn_pipeline_stub;
 use reqwest::{Client, StatusCode};
@@ -12,6 +16,12 @@ use std::process::Stdio;
 use std::time::Duration;
 use tempfile::TempDir;
 use tokio::process::{Child, Command};
+
+const PROJECT: &str = "phc_workerd_test";
+const PASSWORD: &str = "worker-reviewer-test";
+const OPERATOR: &str = "worker-operator-test";
+// Wrangler starts several listeners and uses a local Worker registry during startup.
+static WRANGLER_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Debug, Deserialize)]
 struct PersonDebugResponse {
@@ -34,7 +44,9 @@ impl WranglerDev {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn durable_object_person_updates_apply() -> Result<(), Box<dyn std::error::Error>> {
+async fn worker_persists_identity_insights_and_flag_revisions(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _runtime = WRANGLER_TEST.lock().await;
     let (pipeline_endpoint, _pipeline_rx, pipeline_handle) = spawn_pipeline_stub().await?;
 
     let port = reserve_port()?;
@@ -55,6 +67,7 @@ async fn durable_object_person_updates_apply() -> Result<(), Box<dyn std::error:
     client
         .post(format!("{base_url}/identify"))
         .json(&json!({
+            "api_key": PROJECT,
             "distinct_id": "person-1",
             "properties": {
                 "$set": { "email": "person1@example.com" },
@@ -75,6 +88,7 @@ async fn durable_object_person_updates_apply() -> Result<(), Box<dyn std::error:
     client
         .post(format!("{base_url}/capture"))
         .json(&json!({
+            "api_key": PROJECT,
             "event": "plan-upgrade",
             "distinct_id": "person-1",
             "properties": {
@@ -93,6 +107,7 @@ async fn durable_object_person_updates_apply() -> Result<(), Box<dyn std::error:
     client
         .post(format!("{base_url}/alias"))
         .json(&json!({
+            "api_key": PROJECT,
             "distinct_id": "person-1",
             "alias": "anon-1"
         }))
@@ -107,6 +122,7 @@ async fn durable_object_person_updates_apply() -> Result<(), Box<dyn std::error:
     client
         .post(format!("{base_url}/capture"))
         .json(&json!({
+            "api_key": PROJECT,
             "event": "anon-start",
             "distinct_id": "anon-existing",
             "properties": {
@@ -130,6 +146,7 @@ async fn durable_object_person_updates_apply() -> Result<(), Box<dyn std::error:
     client
         .post(format!("{base_url}/identify"))
         .json(&json!({
+            "api_key": PROJECT,
             "distinct_id": "identified-existing",
             "properties": {
                 "$anon_distinct_id": "anon-existing",
@@ -173,6 +190,72 @@ async fn durable_object_person_updates_apply() -> Result<(), Box<dyn std::error:
     assert!(distinct_ids.contains(&Value::String("anon-existing".to_string())));
     assert!(distinct_ids.contains(&Value::String("identified-existing".to_string())));
 
+    verify_import_claims(&client, &base_url, debug_token).await?;
+    lifecycle_worker::verify(&client, &base_url, PROJECT, PASSWORD, OPERATOR, debug_token).await?;
+    let reviewer =
+        |request: reqwest::RequestBuilder| request.basic_auth("reviewer", Some(PASSWORD));
+    let query = json!({"event_name": "Purchased", "metric": "events.unique_users", "property_key": "plan", "property_value": "pro"});
+    let saved: Value = reviewer(client.post(format!("{base_url}/analytics/api/insights")))
+        .json(&json!({"name": "Pro purchases", "query":query}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let id = saved["id"].as_str().ok_or("insight missing its ID")?;
+    let flags = json!([{"key": "worker-checkout", "active": true, "rollout_percentage": 100}]);
+    let revision: Value = reviewer(client.put(format!("{base_url}/feature-flags/api/config")))
+        .json(&json!({"expected_revision":0,"configuration":flags}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(revision["revision"], 1);
+
+    shutdown_wrangler(&mut wrangler).await;
+    cleanup_wrangler(&mut wrangler).await;
+    let port = reserve_port()?;
+    let mut wrangler = spawn_wrangler_dev(&config_path, port, temp_dir.path())?;
+    wait_for_health(port, &mut wrangler).await?;
+    let base_url = format!("http://127.0.0.1:{port}");
+    let reopened: Value = reviewer(client.get(format!("{base_url}/analytics/api/insights/{id}")))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(reopened, saved);
+    let list: Value = reviewer(client.get(format!("{base_url}/analytics/api/insights")))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(list["insights"][0]["query"], query);
+    let evaluated: Value = client
+        .post(format!("{base_url}/flags?v=2"))
+        .json(&json!({"token":PROJECT, "distinct_id":"person-1"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(evaluated["featureFlags"]["worker-checkout"], true);
+    let history: Value = reviewer(client.get(format!("{base_url}/feature-flags/api/history")))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(history[0]["revision"], 1);
+    assert_eq!(
+        fetch_person(&client, &base_url, debug_token, "anon-1")
+            .await?
+            .canonical_id,
+        "person-1"
+    );
+
     shutdown_wrangler(&mut wrangler).await;
     cleanup_wrangler(&mut wrangler).await;
     cleanup_pipeline(pipeline_handle).await;
@@ -185,12 +268,54 @@ fn reserve_port() -> Result<u16, Box<dyn std::error::Error>> {
     Ok(port)
 }
 
+async fn verify_import_claims(
+    client: &Client,
+    base: &str,
+    debug_token: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    const ALIAS: &str = "shared-import-alias";
+    let import = |canonical: &str| {
+        client
+            .post(format!("{base}/internal/import/identity"))
+            .bearer_auth("worker-import-test")
+            .json(&json!({"api_key":PROJECT, "verify_only":false, "identity":{
+                "kind":"person", "person_id":canonical, "canonical_id":canonical,
+                "distinct_ids":[canonical, ALIAS], "properties":{}
+            }}))
+            .send()
+    };
+    let (first, second) = tokio::join!(import("import-one"), import("import-two"));
+    let (winner, loser) = match (first?.status(), second?.status()) {
+        (StatusCode::OK, StatusCode::CONFLICT) => ("import-one", "import-two"),
+        (StatusCode::CONFLICT, StatusCode::OK) => ("import-two", "import-one"),
+        statuses => return Err(format!("unexpected competing import statuses {statuses:?}").into()),
+    };
+    let alias = fetch_person(client, base, debug_token, ALIAS).await?;
+    assert_eq!(alias.canonical_id, winner);
+    assert_eq!(
+        alias.record.ok_or("missing winning person")?["uuid"],
+        winner
+    );
+    if let Some(record) = fetch_person(client, base, debug_token, loser).await?.record {
+        assert!(!record["distinct_ids"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(ALIAS)));
+    }
+    assert_eq!(import(winner).await?.status(), StatusCode::OK);
+    assert_eq!(import(loser).await?.status(), StatusCode::CONFLICT);
+    Ok(())
+}
+
 fn write_wrangler_config(
     dir: &Path,
     pipeline_endpoint: &str,
     debug_token: &str,
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let main_path = std::env::current_dir()?.join("build/worker.mjs");
+    let (_, bindings) = include_str!("../wrangler.toml.example")
+        .split_once("[[durable_objects.bindings]]")
+        .ok_or("missing Durable Object bindings in deployment template")?;
     let config = format!(
         r#"
 name = "hogflare-test"
@@ -201,18 +326,13 @@ compatibility_date = "2025-01-09"
 CLOUDFLARE_PIPELINE_ENDPOINT = "{pipeline}"
 CLOUDFLARE_PIPELINE_TIMEOUT_SECS = "5"
 PERSON_DEBUG_TOKEN = "{debug_token}"
+POSTHOG_API_KEY = "{PROJECT}"
+HOGFLARE_REVIEWER_PASSWORD = "{PASSWORD}"
+HOGFLARE_LIFECYCLE_TOKEN = "{OPERATOR}"
+HOGFLARE_IMPORT_TOKEN = "worker-import-test"
 
 [[durable_objects.bindings]]
-name = "PERSONS"
-class_name = "PersonDurableObject"
-
-[[durable_objects.bindings]]
-name = "PERSON_ID_COUNTER"
-class_name = "PersonIdCounterDurableObject"
-
-[[migrations]]
-tag = "v1"
-new_sqlite_classes = ["PersonDurableObject", "PersonIdCounterDurableObject"]
+{bindings}
 "#,
         main = main_path.display(),
         pipeline = pipeline_endpoint,
@@ -237,7 +357,6 @@ fn patch_worker_bundle() -> Result<(), Box<dyn std::error::Error>> {
         contents
     };
 
-    fs::write(&bundle_path, &patched)?;
     fs::write(build_dir.join("index.mjs"), &patched)?;
 
     let worker_shim = r#"export { default } from "./index.mjs";
@@ -259,6 +378,7 @@ fn spawn_wrangler_dev(
     let wrangler_script = wrangler_script_path()?;
 
     let child = Command::new("node")
+        .kill_on_drop(true)
         .arg(wrangler_script)
         .arg("dev")
         .arg("--local")

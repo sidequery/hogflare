@@ -13,7 +13,9 @@ use serde_json::{json, Map, Value};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::groups::GroupTypeMap;
+use crate::groups::{GroupRecord, GroupTypeMap};
+use crate::identity_import::{Identity, ImportRequest};
+use crate::persons::ImportedPerson;
 use crate::pipeline::{PersonPipelineRecord, PipelineClient, PipelineError, PipelineEvent};
 
 const DEFAULT_POSTHOG_HOST: &str = "https://us.posthog.com";
@@ -30,6 +32,7 @@ const POSTHOG_MAX_RETRIES: usize = 3;
 
 #[derive(Debug, Clone)]
 pub struct ImportConfig {
+    pub live: Option<LiveImportConfig>,
     pub posthog_host: Url,
     pub posthog_project_id: String,
     pub posthog_environment_id: Option<String>,
@@ -75,17 +78,101 @@ pub struct ImportConfig {
     pub cloudflare_api_token: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct LiveImportConfig {
+    endpoint: Url,
+    token: String,
+    verify_only: bool,
+    flag_checks: Vec<FlagCheck>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct FlagCheck {
+    distinct_id: String,
+    #[serde(default)]
+    groups: HashMap<String, String>,
+    expected: HashMap<String, Value>,
+}
+
 impl ImportConfig {
     pub fn from_env_and_args<I, S>(args: I) -> Result<Self, ImportError>
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        let args = ImportArgs::parse(args)?;
+        let mut args = ImportArgs::parse(args)?;
 
         if args.help {
             return Err(ImportError::Usage(usage()));
         }
+        if args.verify_live && args.hydrate_live {
+            return Err(ImportError::InvalidConfig(
+                "choose either --verify-live or --hydrate-live".into(),
+            ));
+        }
+        let live = if args.verify_live || args.hydrate_live {
+            let raw = required("IMPORT_LIVE_URL", env_var("IMPORT_LIVE_URL"))?;
+            let base = parse_url("IMPORT_LIVE_URL", raw)?;
+            let loopback = matches!(base.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+            if base.scheme() != "https" && !(base.scheme() == "http" && loopback) {
+                return Err(ImportError::InvalidConfig(
+                    "IMPORT_LIVE_URL requires HTTPS or loopback HTTP".into(),
+                ));
+            }
+            if !base.username().is_empty()
+                || base.password().is_some()
+                || base.path() != "/"
+                || base.query().is_some()
+                || base.fragment().is_some()
+            {
+                return Err(ImportError::InvalidConfig(
+                    "IMPORT_LIVE_URL must be a Worker origin".into(),
+                ));
+            }
+            let endpoint = base
+                .join("/internal/import/identity")
+                .map_err(|err| ImportError::InvalidConfig(err.to_string()))?;
+            if args.verify_live {
+                // Pipeline clients are never contacted in verification mode.
+                args.pipeline_endpoint = Some(base.to_string());
+                args.skip_events = true;
+                args.skip_person_output = true;
+                args.dry_run = true;
+                args.no_target_check = true;
+                args.no_import_state = true;
+            }
+            Some(LiveImportConfig {
+                endpoint,
+                token: required("HOGFLARE_IMPORT_TOKEN", env_var("HOGFLARE_IMPORT_TOKEN"))?,
+                verify_only: args.verify_live,
+                flag_checks: if args.verify_live {
+                    if let Some(path) = env_var("IMPORT_FLAG_EXPECTATIONS_FILE") {
+                        let data = fs::read(&path)
+                            .map_err(|source| ImportError::ReadFile { path, source })?;
+                        let checks: Vec<FlagCheck> = serde_json::from_slice(&data)?;
+                        if checks.is_empty()
+                            || checks.iter().any(|check| {
+                                check.distinct_id.is_empty()
+                                    || check.expected.is_empty()
+                                    || check
+                                        .expected
+                                        .values()
+                                        .any(|value| !value.is_boolean() && !value.is_string())
+                            })
+                        {
+                            return Err(ImportError::InvalidConfig("flag expectations must specify a distinct ID and boolean or variant for each flag".into()));
+                        }
+                        checks
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    Vec::new()
+                },
+            })
+        } else {
+            None
+        };
 
         let posthog_host = parse_url(
             "POSTHOG_HOST",
@@ -138,6 +225,9 @@ impl ImportConfig {
             .hogflare_api_key
             .or_else(|| env_var("HOGFLARE_API_KEY"))
             .or_else(|| env_var("POSTHOG_API_KEY"));
+        if live.is_some() && hogflare_api_key.is_none() {
+            return Err(ImportError::MissingConfig("HOGFLARE_API_KEY"));
+        }
         let posthog_team_id = parse_optional_i64(
             "POSTHOG_TEAM_ID",
             args.team_id.or_else(|| env_var("POSTHOG_TEAM_ID")),
@@ -342,7 +432,7 @@ impl ImportConfig {
         .into_iter()
         .filter(|configured| *configured)
         .count();
-        if target_field_count > 0 && target_field_count < 3 {
+        if !args.verify_live && target_field_count > 0 && target_field_count < 3 {
             return Err(ImportError::InvalidConfig(
                 "R2 SQL target checks require IMPORT_TARGET_ACCOUNT_ID, IMPORT_TARGET_BUCKET, and IMPORT_TARGET_AUTH_TOKEN/WRANGLER_R2_SQL_AUTH_TOKEN".to_string(),
             ));
@@ -355,6 +445,7 @@ impl ImportConfig {
         }
 
         Ok(Self {
+            live,
             posthog_host,
             posthog_project_id,
             posthog_environment_id,
@@ -407,11 +498,30 @@ impl ImportConfig {
             uuid: self.events_after_uuid.clone(),
         })
     }
+
+    fn checkpoint_scope(&self) -> String {
+        let scope = json!([
+            self.posthog_host.as_str(),
+            self.posthog_project_id,
+            self.posthog_environment_id,
+            self.pipeline_endpoint.as_str(),
+            self.persons_pipeline_endpoint.as_ref().map(Url::as_str),
+            self.target_account_id,
+            self.target_bucket,
+            self.target_table,
+            self.persons_target_table,
+            self.hogflare_api_key,
+            self.posthog_team_id,
+        ]);
+        Uuid::new_v5(&Uuid::NAMESPACE_URL, scope.to_string().as_bytes()).to_string()
+    }
 }
 
 #[derive(Debug, Default)]
 struct ImportArgs {
     help: bool,
+    verify_live: bool,
+    hydrate_live: bool,
     posthog_host: Option<String>,
     posthog_project_id: Option<String>,
     posthog_environment_id: Option<String>,
@@ -467,6 +577,8 @@ impl ImportArgs {
 
         while let Some(arg) = args.next() {
             match arg.as_str() {
+                "--verify-live" => parsed.verify_live = true,
+                "--hydrate-live" => parsed.hydrate_live = true,
                 "-h" | "--help" => parsed.help = true,
                 "--posthog-host" => parsed.posthog_host = Some(next_arg(&arg, &mut args)?),
                 "--project-id" | "--posthog-project-id" => {
@@ -853,6 +965,8 @@ async fn align_target_wait_to_pipeline_flush(config: &mut ImportConfig) -> Resul
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ImportSummary {
+    pub live_verified: usize,
+    pub flag_assignments_verified: usize,
     pub persons: usize,
     pub person_snapshots: usize,
     pub groups: usize,
@@ -887,6 +1001,8 @@ pub enum ImportError {
     InvalidDateTime { name: &'static str, value: String },
     #[error("invalid import config: {0}")]
     InvalidConfig(String),
+    #[error("live identity reconciliation failed ({0}): {1}")]
+    LiveIdentity(StatusCode, String),
     #[error("failed to read {path}: {source}")]
     ReadFile {
         path: String,
@@ -1008,8 +1124,9 @@ impl ImportKey {
         }
     }
 
-    fn to_state_record(&self) -> ImportStateRecord {
+    fn to_state_record(&self, scope: &str) -> ImportStateRecord {
         ImportStateRecord {
+            scope: Some(scope.to_owned()),
             kind: self.kind.as_str().to_string(),
             key: self.logical_key.clone(),
             uuid: Some(self.uuid.clone()),
@@ -1032,6 +1149,8 @@ struct PersonSnapshotBatchItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ImportStateRecord {
+    #[serde(default)]
+    scope: Option<String>,
     kind: String,
     key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1058,14 +1177,18 @@ impl ImportStateRecord {
 
 #[derive(Debug, Clone)]
 struct ImportState {
+    scope: String,
     path: Option<String>,
     seen: HashSet<String>,
 }
 
 impl ImportState {
-    fn load(path: Option<String>) -> Result<Self, ImportError> {
+    fn load(config: &ImportConfig) -> Result<Self, ImportError> {
+        let path = config.import_state_file.clone();
+        let scope = config.checkpoint_scope();
         let Some(path_value) = path.clone() else {
             return Ok(Self {
+                scope,
                 path,
                 seen: HashSet::new(),
             });
@@ -1094,12 +1217,18 @@ impl ImportState {
                     err
                 ))
             })?;
-            if let Some(key) = record.state_key() {
-                seen.insert(key);
+            if record.scope.as_deref() == Some(scope.as_str()) {
+                if let Some(key) = record.state_key() {
+                    seen.insert(key);
+                }
+            } else if record.scope.is_none() && !config.target_checks_enabled && !config.dry_run {
+                return Err(ImportError::InvalidConfig(
+                    "legacy import state has no destination scope; enable target checks to reconcile it".into(),
+                ));
             }
         }
 
-        Ok(Self { path, seen })
+        Ok(Self { path, seen, scope })
     }
 
     fn contains(&self, key: &ImportKey) -> bool {
@@ -1133,7 +1262,7 @@ impl ImportState {
                     source,
                 })?;
             for key in &new_keys {
-                let line = serde_json::to_string(&key.to_state_record())?;
+                let line = serde_json::to_string(&key.to_state_record(&self.scope))?;
                 writeln!(file, "{line}").map_err(|source| ImportError::WriteFile {
                     path: path.clone(),
                     source,
@@ -1150,6 +1279,7 @@ impl ImportState {
 
 #[derive(Clone)]
 struct R2SqlTarget {
+    project_filter: String,
     client: Client,
     endpoint: Url,
     auth_token: String,
@@ -1186,6 +1316,10 @@ impl R2SqlTarget {
             .build()
             .map_err(ImportError::ClientBuild)?;
         Ok(Some(Self {
+            project_filter: match config.hogflare_api_key.as_deref() {
+                Some(key) => format!("api_key = {}", sql_string_literal(key)),
+                None => "api_key is null".to_string(),
+            },
             client,
             endpoint,
             auth_token,
@@ -1271,8 +1405,9 @@ impl R2SqlTarget {
         for chunk in uuids.chunks(500) {
             let uuid_list = sql_string_list(chunk);
             let query = format!(
-                "select uuid from {} where source = 'posthog' and extra like '%\"hogflare_import\":true%' and uuid in ({uuid_list}) group by uuid limit {}",
+                "select uuid from {} where {} and source = 'posthog' and uuid in ({uuid_list}) group by uuid limit {}",
                 self.table,
+                self.project_filter,
                 chunk.len()
             );
             for row in self.query_rows(query).await? {
@@ -1302,8 +1437,9 @@ impl R2SqlTarget {
         for chunk in distinct_ids.chunks(500) {
             let distinct_id_list = sql_string_list(chunk);
             let query = format!(
-                "select distinct_id from {} where source = 'posthog' and event = '$identify' and extra like '%\"hogflare_import_kind\":\"person\"%' and distinct_id in ({distinct_id_list}) group by distinct_id limit {}",
+                "select distinct_id from {} where {} and source = 'posthog' and event = '$identify' and extra like '%\"hogflare_import_kind\":\"person\"%' and distinct_id in ({distinct_id_list}) group by distinct_id limit {}",
                 self.table,
+                self.project_filter,
                 chunk.len()
             );
             for row in self.query_rows(query).await? {
@@ -1336,8 +1472,8 @@ impl R2SqlTarget {
         for chunk in group_keys.chunks(500) {
             let group_key_list = sql_string_list(chunk);
             let query = format!(
-                "select distinct_id, extra from {} where source = 'posthog' and event = '$groupidentify' and extra like '%\"hogflare_import_kind\":\"group\"%' and distinct_id in ({group_key_list}) group by distinct_id, extra limit 5000",
-                self.table
+                "select distinct_id, extra from {} where {} and source = 'posthog' and event = '$groupidentify' and extra like '%\"hogflare_import_kind\":\"group\"%' and distinct_id in ({group_key_list}) group by distinct_id, extra limit 5000",
+                self.table, self.project_filter
             );
             for row in self.query_rows(query).await? {
                 let Some(group_key) = row_string(&row, "distinct_id") else {
@@ -1378,8 +1514,9 @@ impl R2SqlTarget {
         for chunk in person_ids.chunks(500) {
             let person_id_list = sql_string_list(chunk);
             let query = format!(
-                "select person_id from {} where source = 'posthog' and person_id in ({person_id_list}) group by person_id limit {}",
+                "select person_id from {} where {} and source = 'posthog' and person_id in ({person_id_list}) group by person_id limit {}",
                 self.table,
+                self.project_filter,
                 chunk.len()
             );
             for row in self.query_rows(query).await? {
@@ -1590,6 +1727,7 @@ pub async fn run_import(config: ImportConfig) -> Result<ImportSummary, ImportErr
 
 struct Importer {
     config: ImportConfig,
+    live_http: Option<Client>,
     posthog: PostHogClient,
     pipeline: PipelineClient,
     persons_pipeline: Option<PipelineClient>,
@@ -1610,7 +1748,18 @@ impl Importer {
         persons_pipeline: Option<PipelineClient>,
     ) -> Result<Self, ImportError> {
         let group_type_map = GroupTypeMap::new(config.posthog_group_types.clone());
-        let import_state = ImportState::load(config.import_state_file.clone())?;
+        let live_http = config
+            .live
+            .as_ref()
+            .map(|_| {
+                Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(config.pipeline_timeout)
+                    .build()
+            })
+            .transpose()
+            .map_err(ImportError::ClientBuild)?;
+        let import_state = ImportState::load(&config)?;
         let target = R2SqlTarget::from_config(&config)?;
         let persons_target = if persons_pipeline.is_some() {
             R2SqlTarget::from_config_table(&config, config.persons_target_table.clone())?
@@ -1618,6 +1767,7 @@ impl Importer {
             None
         };
         Ok(Self {
+            live_http,
             config,
             posthog,
             pipeline,
@@ -1645,7 +1795,123 @@ impl Importer {
             self.import_events().await?;
         }
 
+        if let (Some(live), Some(http)) = (&self.config.live, &self.live_http) {
+            for check in &live.flag_checks {
+                let response = http
+                    .post(
+                        live.endpoint
+                            .join("/flags/")
+                            .map_err(|err| ImportError::InvalidConfig(err.to_string()))?,
+                    )
+                    .json(&json!({
+                        "token": self.config.hogflare_api_key,
+                        "distinct_id": check.distinct_id,
+                        "groups": check.groups,
+                        "flag_keys_to_evaluate": check.expected.keys().collect::<Vec<_>>(),
+                    }))
+                    .send()
+                    .await
+                    .map_err(ImportError::Transport)?
+                    .error_for_status()
+                    .map_err(ImportError::Transport)?;
+                let result: Value = response.json().await.map_err(ImportError::Transport)?;
+                for (flag, expected) in &check.expected {
+                    if result["errorsWhileComputingFlags"] == true
+                        || result["featureFlags"].get(flag) != Some(expected)
+                    {
+                        return Err(ImportError::LiveIdentity(
+                            StatusCode::CONFLICT,
+                            format!(
+                                "flag {flag:?} for {:?} differs from the expected assignment",
+                                check.distinct_id
+                            ),
+                        ));
+                    }
+                    self.summary.flag_assignments_verified += 1;
+                }
+            }
+        }
         Ok(self.summary.clone())
+    }
+
+    async fn reconcile_identity(&self, identity: Identity) -> Result<(), ImportError> {
+        let (Some(live), Some(http)) = (&self.config.live, &self.live_http) else {
+            return Ok(());
+        };
+        if self.config.dry_run && !live.verify_only {
+            return Ok(());
+        }
+        let request = ImportRequest {
+            api_key: self
+                .config
+                .hogflare_api_key
+                .clone()
+                .ok_or(ImportError::MissingConfig("HOGFLARE_API_KEY"))?,
+            verify_only: live.verify_only,
+            identity,
+        };
+        let response = http
+            .post(live.endpoint.clone())
+            .bearer_auth(&live.token)
+            .json(&request)
+            .send()
+            .await
+            .map_err(ImportError::Transport)?;
+        let status = response.status();
+        if status != StatusCode::OK {
+            let message = match status {
+                StatusCode::CONFLICT => {
+                    "source and live identity disagree; live values were preserved"
+                }
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                    "check the import secret and destination project"
+                }
+                _ => "live import endpoint did not accept the record",
+            };
+            let key = match &request.identity {
+                Identity::Person(person) => format!("person {:?}", person.person_id),
+                Identity::Group(group) => {
+                    format!("group {:?}/{:?}", group.group_type, group.group_key)
+                }
+            };
+            return Err(ImportError::LiveIdentity(
+                status,
+                format!("{key}: {message}"),
+            ));
+        }
+        let result: Value = response.json().await.map_err(ImportError::Transport)?;
+        if result.get("verified").and_then(Value::as_bool) != Some(true) {
+            return Err(ImportError::LiveIdentity(
+                status,
+                "missing verification result".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn reconcile_person(&self, mut person: ImportedPerson) -> Result<(), ImportError> {
+        // Bound DO subrequests per Worker invocation. Every chunk carries the same
+        // canonical id, so retries can resume even after only some aliases arrived.
+        const ALIASES_PER_REQUEST: usize = 4;
+        let mut ids = std::mem::take(&mut person.distinct_ids);
+        ids.retain(|id| id != &person.canonical_id);
+        person.distinct_ids.push(person.canonical_id.clone());
+        if ids.is_empty() {
+            return self.reconcile_identity(Identity::Person(person)).await;
+        }
+        for aliases in ids.chunks(ALIASES_PER_REQUEST) {
+            let mut chunk = person.clone();
+            chunk.distinct_ids.extend_from_slice(aliases);
+            self.reconcile_identity(Identity::Person(chunk)).await?;
+        }
+        Ok(())
+    }
+
+    fn check_live(&self) -> bool {
+        self.config
+            .live
+            .as_ref()
+            .is_some_and(|live| !self.config.dry_run || live.verify_only)
     }
 
     async fn import_persons(&mut self) -> Result<(), ImportError> {
@@ -1661,6 +1927,15 @@ impl Importer {
             next = page_next;
 
             for person in persons {
+                if self.check_live() {
+                    let imported = person.live_identity().ok_or_else(|| {
+                        ImportError::InvalidPostHogResponse(
+                            "imported person has no usable identity".into(),
+                        )
+                    })?;
+                    self.reconcile_person(imported).await?;
+                    self.summary.live_verified += 1;
+                }
                 if let Some(snapshot) = person.snapshot() {
                     for distinct_id in &person.distinct_ids {
                         self.persons_by_distinct_id
@@ -1732,6 +2007,17 @@ impl Importer {
                 next = page_next;
 
                 for group in groups {
+                    if self.check_live() {
+                        self.reconcile_identity(Identity::Group(GroupRecord {
+                            group_type: group_type.name.clone(),
+                            group_key: group.group_key.clone(),
+                            properties: group.properties_map().unwrap_or_default(),
+                            created_at: group.created_at.unwrap_or_else(Utc::now),
+                            version: 1,
+                        }))
+                        .await?;
+                        self.summary.live_verified += 1;
+                    }
                     if let Some(properties) = group.properties_map() {
                         self.group_properties.insert(
                             (group_type.name.clone(), group.group_key.clone()),
@@ -2050,6 +2336,14 @@ impl Importer {
     }
 
     async fn send(&mut self, items: Vec<ImportBatchItem>) -> Result<usize, ImportError> {
+        if self
+            .config
+            .live
+            .as_ref()
+            .is_some_and(|live| live.verify_only)
+        {
+            return Ok(0);
+        }
         let items = self.filter_existing(items).await?;
         self.send_filtered(items).await
     }
@@ -2086,6 +2380,14 @@ impl Importer {
         &mut self,
         items: Vec<PersonSnapshotBatchItem>,
     ) -> Result<usize, ImportError> {
+        if self
+            .config
+            .live
+            .as_ref()
+            .is_some_and(|live| live.verify_only)
+        {
+            return Ok(0);
+        }
         let items = self.filter_existing_person_snapshots(items).await?;
         if items.is_empty() {
             return Ok(0);
@@ -2648,6 +2950,30 @@ struct PostHogPerson {
 }
 
 impl PostHogPerson {
+    fn live_identity(&self) -> Option<ImportedPerson> {
+        let canonical_id = self.primary_distinct_id()?;
+        let mut distinct_ids: Vec<String> = self
+            .distinct_ids
+            .iter()
+            .filter(|id| !id.is_empty())
+            .cloned()
+            .collect();
+        if distinct_ids.is_empty() {
+            distinct_ids.push(canonical_id.clone());
+        }
+        Some(ImportedPerson {
+            person_id: self.person_key()?,
+            canonical_id,
+            distinct_ids,
+            created_at: self.created_at,
+            properties: self
+                .properties
+                .as_ref()
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default(),
+        })
+    }
     fn primary_distinct_id(&self) -> Option<String> {
         self.distinct_ids
             .iter()
@@ -3023,6 +3349,7 @@ fn usage() -> String {
         "  --no-target-check",
         "  --skip-persons | --skip-groups | --skip-events",
         "  --skip-person-output",
+        "  --hydrate-live | --verify-live  (IMPORT_LIVE_URL, HOGFLARE_IMPORT_TOKEN and HOGFLARE_API_KEY)",
         "  --dry-run",
     ]
     .join("\n")
@@ -3032,8 +3359,147 @@ fn usage() -> String {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn imported_alias_and_group_work_on_subsequent_sdk_calls(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use axum::{
+            extract::State,
+            routing::{get, post},
+            Json, Router,
+        };
+        use std::sync::Arc;
+        use tokio::{net::TcpListener, sync::Mutex};
+
+        let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let warehouse = Router::new()
+            .route("/api/environments/456/persons/", get(|| async {
+                Json(json!([{"uuid":"source-person-key","distinct_ids":["member","device"],"properties":{"plan":"pro"}}]))
+            }))
+            .route("/api/environments/456/groups/", get(|| async {
+                Json(json!([{"group_key":"acme","group_properties":{"sector":"tech"}}]))
+            }))
+            .route("/api/projects/123/groups_types/", get(|| async {
+                Json(json!([{"group_type":"company","group_type_index":0}]))
+            }))
+            .route("/events", post(|State(rows): State<Arc<Mutex<Vec<Value>>>>, Json(batch): Json<Vec<Value>>| async move {
+                rows.lock().await.extend(batch);
+                StatusCode::OK
+            }))
+            .with_state(captured.clone());
+        let sink = TcpListener::bind("127.0.0.1:0").await?;
+        let origin = Url::parse(&format!("http://{}/", sink.local_addr()?))?;
+        let warehouse_task = tokio::spawn(async { axum::serve(sink, warehouse).await });
+        let mut config = base_config();
+        config.posthog_host = origin.clone();
+        config.pipeline_endpoint = origin.join("events")?;
+        config.import_events = false;
+        config.dry_run = false;
+        let flags = crate::feature_flags::FeatureFlagStore::from_json(
+            r#"{
+            "flags":[{"key":"pro", "conditions":[{"properties":[{"key":"plan","value":"pro"}]}]}]
+        }"#,
+        )?;
+        let group_types = GroupTypeMap::new(config.posthog_group_types.clone());
+        let mut state = crate::build_state(
+            Arc::new(PipelineClient::new(
+                config.pipeline_endpoint.clone(),
+                None,
+                Duration::from_secs(2),
+            )?),
+            None,
+            None,
+            None,
+            Some(42),
+            Arc::new(crate::groups::MemoryGroupStore::new()),
+            group_types,
+            Some("phc_test".into()),
+            None,
+            None,
+            None,
+            Arc::new(flags),
+            Arc::new(crate::persons::MemoryPersonStore::new(Some(42))),
+        );
+        state.import_token = Some("fixture-import".into());
+        let app = TcpListener::bind("127.0.0.1:0").await?;
+        let base = Url::parse(&format!("http://{}/", app.local_addr()?))?;
+        let live_task = tokio::spawn(crate::serve_with_state(app, state));
+        let endpoint = base.join("internal/import/identity")?;
+        config.live = Some(LiveImportConfig {
+            endpoint,
+            token: "fixture-import".into(),
+            verify_only: false,
+            flag_checks: Vec::new(),
+        });
+        assert_eq!(run_import(config.clone()).await?.live_verified, 2);
+        let mut verify = config.clone();
+        verify.live.as_mut().unwrap().verify_only = true;
+        verify.dry_run = true;
+        verify.live.as_mut().unwrap().flag_checks.push(FlagCheck {
+            distinct_id: "device".into(),
+            groups: HashMap::new(),
+            expected: HashMap::from([("pro".into(), json!(true))]),
+        });
+        let verified = run_import(verify.clone()).await?;
+        assert_eq!(verified.live_verified, 2);
+        assert_eq!(verified.flag_assignments_verified, 1);
+        let http = Client::new();
+        let flag_response: Value = http
+            .post(base.join("flags")?)
+            .json(&json!({
+                "token":"phc_test","distinct_id":"device"
+            }))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(flag_response["featureFlags"]["pro"], true);
+        let capture = json!({
+            "api_key":"phc_test","distinct_id":"device","event":"after-cutover",
+            "properties":{"$groups":{"company":"acme"}}
+        });
+        http.post(base.join("capture")?)
+            .json(&capture)
+            .send()
+            .await?
+            .error_for_status()?;
+        let rows = captured.lock().await;
+        let event = rows.last().unwrap();
+        assert_eq!(event["person_id"], "source-person-key");
+        assert_eq!(event["person_properties"]["plan"], "pro");
+        assert_eq!(event["group_properties"]["company"]["sector"], "tech");
+        drop(rows);
+        // A retry may finish links, but must preserve updates made since migration.
+        http.post(base.join("identify")?)
+            .json(&json!({"distinct_id":"member","properties":{"plan":"basic"}}))
+            .send()
+            .await?
+            .error_for_status()?;
+        assert!(matches!(
+            run_import(config).await,
+            Err(ImportError::LiveIdentity(StatusCode::CONFLICT, _))
+        ));
+        assert!(matches!(
+            run_import(verify).await,
+            Err(ImportError::LiveIdentity(StatusCode::CONFLICT, _))
+        ));
+        http.post(base.join("capture")?)
+            .json(&capture)
+            .send()
+            .await?
+            .error_for_status()?;
+        assert_eq!(
+            captured.lock().await.last().unwrap()["person_properties"]["plan"],
+            "basic"
+        );
+        live_task.abort();
+        warehouse_task.abort();
+        Ok(())
+    }
+
     fn base_config() -> ImportConfig {
         ImportConfig {
+            live: None,
             posthog_host: Url::parse("https://us.posthog.com").unwrap(),
             posthog_project_id: "123".to_string(),
             posthog_environment_id: Some("456".to_string()),
@@ -3497,13 +3963,100 @@ mod tests {
             ),
         ];
 
-        let mut state = ImportState::load(Some(path.clone())).unwrap();
+        let mut config = base_config();
+        config.import_state_file = Some(path);
+        let mut state = ImportState::load(&config).unwrap();
         state.record(&keys).unwrap();
-        let state = ImportState::load(Some(path)).unwrap();
+        let state = ImportState::load(&config).unwrap();
+        config.hogflare_api_key = Some("another-project".into());
+        let other = ImportState::load(&config).unwrap();
 
         for key in keys {
             assert!(state.contains(&key));
+            assert!(!other.contains(&key));
         }
+    }
+
+    #[tokio::test]
+    async fn target_checks_are_scoped_for_all_import_kinds(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use axum::{extract::State, routing::post, Json, Router};
+        use std::path::PathBuf;
+        use tokio::{net::TcpListener, process::Command};
+
+        // Execute the generated SQL against a real local relational engine. Both
+        // projects use the same table, primary IDs, aliases and display group keys.
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("shared.db");
+        let sql = r#"create table records(api_key text, source text, uuid text, event text, distinct_id text, person_id text, extra text);
+            insert into records values
+               ('one','posthog','event','click','id',null,'{}'),
+               ('one','posthog','old1','$identify','id',null,'{"hogflare_import_kind":"person"}'),
+               ('one','posthog','old2','$groupidentify','acme',null,'{"hogflare_import_kind":"group","group_type":"company","group_key":"acme"}'),
+               ('one','posthog','old3',null,null,'p','{}');
+        "#;
+        assert!(Command::new("sqlite3")
+            .arg(&path)
+            .arg(sql)
+            .status()
+            .await?
+            .success());
+        let app = Router::new()
+            .route(
+                "/",
+                post(
+                    |State(path): State<PathBuf>, Json(payload): Json<Value>| async move {
+                        let out = Command::new("sqlite3")
+                            .arg("-json")
+                            .arg(path)
+                            .arg(payload["query"].as_str().unwrap())
+                            .output()
+                            .await
+                            .unwrap();
+                        assert!(
+                            out.status.success(),
+                            "{}",
+                            String::from_utf8_lossy(&out.stderr)
+                        );
+                        let rows: Vec<Value> = if out.stdout.is_empty() {
+                            Vec::new()
+                        } else {
+                            serde_json::from_slice(&out.stdout).unwrap()
+                        };
+                        Json(json!({"success":true,"result":{"rows":rows}}))
+                    },
+                ),
+            )
+            .with_state(path);
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = Url::parse(&format!("http://{}/", listener.local_addr()?))?;
+        let server = tokio::spawn(async { axum::serve(listener, app).await });
+        let keys = [
+            ImportKey::event("event".into()),
+            ImportKey::person("p-import".into(), "id".into()),
+            ImportKey::group("g-import".into(), "company".into(), "acme".into()),
+        ];
+        let person = ImportKey::person_snapshot("s-import".into(), "p".into());
+        for (api_key, expected) in [("one", 3), ("two", 0)] {
+            let mut config = base_config();
+            config.hogflare_api_key = Some(api_key.into());
+            config.target_checks_enabled = true;
+            config.target_account_id = Some("account".into());
+            config.target_bucket = Some("bucket".into());
+            config.target_auth_token = Some("fixture".into());
+            let mut target = R2SqlTarget::from_config_table(&config, "records".into())?.unwrap();
+            target.endpoint = endpoint.clone();
+            assert_eq!(target.existing_keys(&keys).await?.len(), expected);
+            assert_eq!(
+                target
+                    .existing_person_snapshots(std::slice::from_ref(&person))
+                    .await?
+                    .len(),
+                usize::from(expected != 0)
+            );
+        }
+        server.abort();
+        Ok(())
     }
 
     #[test]

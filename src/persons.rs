@@ -161,8 +161,43 @@ pub struct PersonSnapshot {
     pub record: Option<PersonRecord>,
 }
 
+/// The warehouse identity is the PostHog person key. The local integer id is
+/// allocated by the receiving store and is never used to join warehouse rows.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ImportedPerson {
+    pub canonical_id: String,
+    pub person_id: String,
+    pub distinct_ids: Vec<String>,
+    pub created_at: Option<DateTime<Utc>>,
+    pub properties: Map<String, Value>,
+}
+
+impl ImportedPerson {
+    pub fn validate(&self) -> Result<(), PersonError> {
+        if self.person_id.is_empty()
+            || self.canonical_id.is_empty()
+            || self.distinct_ids.iter().any(String::is_empty)
+            || !self.distinct_ids.contains(&self.canonical_id)
+        {
+            return Err(PersonError::Message("invalid imported identity".into()));
+        }
+        Ok(())
+    }
+
+    fn record(&self, team_id: Option<i64>, local_id: i64) -> PersonRecord {
+        let mut record = PersonRecord::new(self.canonical_id.clone(), team_id, local_id);
+        record.uuid = self.person_id.clone();
+        record.created_at = self.created_at.unwrap_or(record.created_at);
+        record.properties = self.properties.clone();
+        record.version = 1;
+        record
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum PersonError {
+    #[error("imported identity conflicts with an existing person or alias")]
+    ImportConflict,
     #[error("person update failed: {0}")]
     Message(String),
     #[error("failed to serialize person request: {0}")]
@@ -175,6 +210,11 @@ pub enum PersonError {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 pub trait PersonStore: Send + Sync {
+    async fn hydrate_import(&self, _person: &ImportedPerson) -> Result<(), PersonError> {
+        Err(PersonError::Message(
+            "live person store is unavailable".into(),
+        ))
+    }
     async fn apply_update(&self, update: PersonUpdate) -> Result<PersonSnapshot, PersonError>;
     async fn apply_alias(&self, alias: PersonAlias) -> Result<PersonSnapshot, PersonError>;
     async fn ensure_person(&self, distinct_id: &str) -> Result<PersonSnapshot, PersonError>;
@@ -264,6 +304,32 @@ impl MemoryPersonStore {
 #[cfg(not(target_arch = "wasm32"))]
 #[async_trait]
 impl PersonStore for MemoryPersonStore {
+    async fn hydrate_import(&self, person: &ImportedPerson) -> Result<(), PersonError> {
+        person.validate()?;
+        let mut records = self.records.write().await;
+        let mut redirects = self.redirects.write().await;
+        for id in &person.distinct_ids {
+            if records
+                .get(id)
+                .is_some_and(|record| record.uuid != person.person_id)
+                || redirects
+                    .get(id)
+                    .is_some_and(|target| target != &person.canonical_id)
+            {
+                return Err(PersonError::ImportConflict);
+            }
+        }
+        let record = records
+            .entry(person.canonical_id.clone())
+            .or_insert_with(|| person.record(self.team_id, self.allocate_id()));
+        for id in &person.distinct_ids {
+            record.ensure_distinct_id(id);
+            if id != &person.canonical_id {
+                redirects.insert(id.clone(), person.canonical_id.clone());
+            }
+        }
+        Ok(())
+    }
     async fn apply_update(&self, update: PersonUpdate) -> Result<PersonSnapshot, PersonError> {
         let canonical = self.resolve_id(&update.distinct_id).await;
         let mut records = self.records.write().await;
@@ -499,6 +565,12 @@ mod durable {
     }
 
     #[derive(Serialize, Deserialize)]
+    struct ImportAlias {
+        canonical_id: String,
+        person_id: String,
+    }
+
+    #[derive(Serialize, Deserialize)]
     struct EnsurePersonRequest {
         distinct_id: String,
         team_id: Option<i64>,
@@ -543,6 +615,9 @@ mod durable {
             let method = req.method();
 
             match (method, path.as_str()) {
+                (Method::Post, "/erase-if-matches") => {
+                    crate::lifecycle::erase_object(&self.state, req).await
+                }
                 (Method::Get, "/resolve") => {
                     let redirect: Option<String> = self.state.storage().get(REDIRECT_KEY).await?;
                     Response::from_json(&ResolveResponse {
@@ -628,6 +703,41 @@ mod durable {
                     let merged = PersonRecord::merge(&primary_record, &secondary_record);
                     self.state.storage().put(RECORD_KEY, &merged).await?;
                     Response::from_json(&merged)
+                }
+                (Method::Post, "/import-person") => {
+                    let input: PersonRecord = req.json().await?;
+                    let redirect = self.state.storage().get::<String>(REDIRECT_KEY).await?;
+                    let stored = self.state.storage().get::<PersonRecord>(RECORD_KEY).await?;
+                    if redirect.is_some()
+                        || stored
+                            .as_ref()
+                            .is_some_and(|record| record.uuid != input.uuid)
+                    {
+                        return Response::error("identity conflict", 409);
+                    }
+                    let mut record = stored.unwrap_or_else(|| input.clone());
+                    for id in input.distinct_ids {
+                        record.ensure_distinct_id(&id);
+                    }
+                    self.state.storage().put(RECORD_KEY, &record).await?;
+                    Response::from_json(&true)
+                }
+                (Method::Post, "/import-alias") => {
+                    let input: ImportAlias = req.json().await?;
+                    let redirect = self.state.storage().get::<String>(REDIRECT_KEY).await?;
+                    let stored = self.state.storage().get::<PersonRecord>(RECORD_KEY).await?;
+                    if redirect
+                        .as_ref()
+                        .is_some_and(|id| id != &input.canonical_id)
+                        || stored.is_some_and(|record| record.uuid != input.person_id)
+                    {
+                        return Response::error("identity conflict", 409);
+                    }
+                    self.state
+                        .storage()
+                        .put(REDIRECT_KEY, &input.canonical_id)
+                        .await?;
+                    Response::from_json(&true)
                 }
                 (Method::Post, "/set_record") => {
                     let record: PersonRecord = req.json().await?;
@@ -724,6 +834,9 @@ mod durable {
             let req = Request::new_with_init(&format!("https://person.internal{path}"), &init)?;
             let mut response = stub.fetch_with_request(req).await?;
             let status = response.status_code();
+            if status == 409 {
+                return Err(PersonError::ImportConflict);
+            }
             let body_text = response.text().await.unwrap_or_default();
             if !(200..300).contains(&status) {
                 let message =
@@ -829,6 +942,56 @@ mod durable {
 
     #[async_trait(?Send)]
     impl PersonStore for DurablePersonStore {
+        async fn hydrate_import(&self, person: &ImportedPerson) -> Result<(), PersonError> {
+            person.validate()?;
+            // Refuse to take over a live identity, even on a retry. Each mutating
+            // DO request also checks its own key so concurrent imports cannot steal it.
+            let mut local_id = None;
+            for id in &person.distinct_ids {
+                let snapshot = self.get_snapshot(id).await?;
+                if snapshot.canonical_id != *id && snapshot.canonical_id != person.canonical_id {
+                    return Err(PersonError::ImportConflict);
+                }
+                if let Some(record) = snapshot.record {
+                    if record.uuid != person.person_id {
+                        return Err(PersonError::ImportConflict);
+                    }
+                    if id == &person.canonical_id {
+                        local_id = Some(record.id);
+                    }
+                }
+            }
+            let local_id = match local_id {
+                Some(id) => id,
+                None => self.next_person_id().await?,
+            };
+            let mut record = person.record(self.team_id, local_id);
+            self.request_empty(
+                &person.canonical_id,
+                Method::Post,
+                "/import-person",
+                Some(&record),
+            )
+            .await?;
+            let target = ImportAlias {
+                canonical_id: person.canonical_id.clone(),
+                person_id: person.person_id.clone(),
+            };
+            for id in &person.distinct_ids {
+                if id != &person.canonical_id {
+                    self.request_empty(id, Method::Post, "/import-alias", Some(&target))
+                        .await?;
+                    record.ensure_distinct_id(id);
+                }
+            }
+            self.request_empty(
+                &person.canonical_id,
+                Method::Post,
+                "/import-person",
+                Some(&record),
+            )
+            .await
+        }
         async fn apply_update(&self, update: PersonUpdate) -> Result<PersonSnapshot, PersonError> {
             let canonical = self.resolve_id(&update.distinct_id).await?;
             let original_distinct_id = update.distinct_id.clone();
