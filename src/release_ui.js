@@ -86,7 +86,11 @@ function appendReleaseLines(svg, series, focus, chart, xAt) {
     for (const [key, value] of Object.entries({x1:x, x2:x, y1:chart.top, y2:chart.top + chart.height, stroke:"var(--muted)", "stroke-dasharray":"3 4"})) line.setAttribute(key, value);
     const pin = document.createElementNS(svg.namespaceURI, "circle");
     for (const [key, value] of Object.entries({cx:x, cy:chart.top + 4, r:5, fill:"var(--series)"})) pin.setAttribute(key, value);
-    group.append(title, line, pin);
+    line.setAttribute("pointer-events", "none");
+    svg.append(line);
+    const hit = document.createElementNS(svg.namespaceURI, "circle");
+    for (const [key, value] of Object.entries({cx:x, cy:chart.top + 4, r:11, fill:"transparent"})) hit.setAttribute(key, value);
+    group.append(title, hit, pin);
     group.addEventListener("click", () => showReleaseImpact(marker));
     group.addEventListener("keydown", event => {
       if (event.key === "Enter" || event.key === " ") {

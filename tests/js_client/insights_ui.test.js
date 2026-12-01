@@ -87,7 +87,7 @@ test("author, explore and reopen a project insight", async () => {
       return route.abort();
     });
     await page.goto("http://hogflare.test/analytics?date_from=2026-05-11T12%3A00%3A00Z&date_to=2026-05-13T00%3A00%3A00Z");
-    await page.getByRole("button", {name:"Inspect release Flag rollback · r2 · checkout"}).press("Enter");
+    await page.getByRole("button", {name:"Inspect release Flag rollback · r2 · checkout"}).click();
     const impact = page.getByRole("dialog", {name:"Flag rollback · r2 · checkout"});
     await impact.getByText("3 converted / 5 eligible sessions (60%)").waitFor();
     await impact.getByText("after · blue · 1 exposed person · 1 converted / 2 eligible sessions (50%)").waitFor();
