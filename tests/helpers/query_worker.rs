@@ -103,15 +103,22 @@ HOGFLARE_REVIEWER_PASSWORD = "{PASSWORD}"
             .status(),
         StatusCode::UNAUTHORIZED
     );
-    let result: Value = client
+    let created = client
         .post(&releases)
         .basic_auth("reviewer", Some(PASSWORD))
         .json(&deployment)
         .send()
-        .await?
-        .error_for_status()?
-        .json()
         .await?;
+    if created.status() != StatusCode::CREATED {
+        return Err(format!(
+            "Worker release creation returned {}: {}\n{}",
+            created.status(),
+            created.text().await?,
+            worker.logs()
+        )
+        .into());
+    }
+    let result: Value = created.json().await?;
     assert_eq!(result["api_key"], PROJECT);
     assert_eq!(result["view"], "create");
     assert_eq!(
