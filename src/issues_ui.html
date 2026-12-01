@@ -1,0 +1,435 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Issues · Hogflare</title>
+    <style>
+.workbench .controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.workbench .inline-control{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px}
+.workbench .inline-control select{color:var(--ink)}
+.workbench .list-name{min-width:140px;max-width:500px}
+.workbench .list-name span,.workbench .list-name small{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.workbench .list-name span{color:var(--ink);font-weight:500;margin-top:2px}
+.workbench td.change{color:var(--muted)}.workbench td.increase{color:#a2452d}
+.workbench td time{white-space:nowrap;font-size:13px;color:var(--muted)}
+.workbench #details:not([data-open]),.workbench:has(#details[data-open]) :is(#filter,#queue,.heading){display:none}
+.workbench .detail-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:16px 0}
+.workbench .detail-heading h2{font-size:22px}.workbench .detail-heading p{margin:4px 0}
+.workbench .detail-nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.workbench .detail-nav select{max-width:100%}
+.workbench .issue-body{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(190px,.85fr);align-items:start;gap:16px;margin-top:16px}
+.workbench .issue-body section{margin:0}
+.workbench .card-head{font-size:14px;padding:11px 14px;border-bottom:1px solid var(--edge);background:var(--warm)}
+.workbench .facts{padding:12px 14px}.workbench .facts dt{font-size:12px;margin-top:12px}.workbench .facts dt:first-child{margin-top:0}.workbench .facts dd{margin:2px 0;overflow-wrap:anywhere}
+.workbench .frames{list-style:none;margin:0;padding:0}
+.workbench .frames li{padding:10px 14px;border-top:1px solid var(--edge)}.workbench .frames li:first-child{border:0}
+.workbench .frames strong,.workbench .frames small{display:block;overflow-wrap:anywhere}
+.workbench .frames pre{margin:8px 0 0;border-left:2px solid var(--accent)}
+.workbench .action{color:var(--accent);font-weight:600;text-decoration:none;display:inline-flex;align-items:center}
+.workbench #queue>button{margin-top:10px}.workbench .empty{background:var(--warm);border-radius:6px}
+@media(max-width:950px){.workbench .optional-col{display:none}}
+@media(max-width:700px){.workbench .issue-body{grid-template-columns:1fr}.workbench .list-name{max-width:185px}.workbench .narrow-hide{display:none}.workbench .inline-control{font-size:12px}}
+    </style>
+  <link rel="stylesheet" href="/static/reviewer.css" />
+  </head>
+  <body>
+    <!-- reviewer-navigation -->
+    <main class="workbench">
+      <header class="heading"><h1>Error tracking</h1></header>
+      <form class="filter-bar controls" id="filter">
+        <label class="search-label"><span class="sr-only">Find an issue</span><input class="search" id="search" type="search" placeholder="Search issues by message, type, or function"></label>
+        <label class="inline-control">Status<select id="status"><option value="active">Active</option><option value="resolved">Resolved</option><option value="ignored">Ignored</option><option value="all">All issues</option></select></label>
+        <label class="inline-control">Sort<select id="sort"><option value="people">Affected people</option><option value="change">7-day change</option><option value="latest">Last seen</option></select></label>
+        <button>Apply</button>
+      </form>
+      <p role="status" aria-live="polite" class="notice" id="notice"></p>
+      <section id="queue" aria-label="Issue results"></section>
+      <section id="details" aria-label="Issue details"></section>
+    </main>
+    <script type="module">
+      const byId = (id) => document.getElementById(id);
+      const queue = byId("queue"),
+        details = byId("details"),
+        notice = byId("notice");
+      let version = 0,
+        listVersion = 0,
+        rows = [],
+        items = [],
+        occurrenceOffset = null;
+      function el(tag, text, cls) {
+        const node = document.createElement(tag);
+        if (text != null) node.textContent = text;
+        if (cls) node.className = cls;
+        return node;
+      }
+      function button(text, action, cls) {
+        const node = el("button", text, cls);
+        node.type = "button";
+        node.addEventListener("click", action);
+        return node;
+      }
+      const formatTime = (value) =>
+        value ? new Date(value).toLocaleString() : "Unknown";
+      const problem = (error) => {
+        notice.textContent = error.message;
+      };
+      const params = () => new URLSearchParams(location.search);
+      function setLocation(changes, push = true) {
+        const state = params();
+        for (const [key, value] of Object.entries(changes)) {
+          if (value) state.set(key, value);
+          else state.delete(key);
+        }
+        const href = "/errors" + (state.size ? "?" + state : "");
+        if (location.pathname + location.search !== href)
+          history[push ? "pushState" : "replaceState"](null, "", href);
+      }
+      async function api(path, values, options) {
+        const qs = new URLSearchParams(values);
+        const result = await fetch(
+          "/errors/api/" + path + (qs.size ? "?" + qs : ""),
+          options,
+        );
+        const data = await result.json().catch(() => ({}));
+        if (!result.ok)
+          throw new Error(
+            data.error ||
+              "Issue data is unavailable. Check query service readiness and retry.",
+          );
+        return data;
+      }
+      function filters() {
+        return {
+          status: byId("status").value,
+          sort: byId("sort").value,
+          search: byId("search").value.trim(),
+        };
+      }
+      function selectIssue(fingerprint) {
+        setLocation({ issue: fingerprint, occurrence: null });
+        openFromUrl().catch(problem);
+      }
+      function impact(issue) {
+        const people = issue.affected_users === 1 ? "person" : "people";
+        const events = issue.event_count === 1 ? "occurrence" : "occurrences";
+        return `${issue.affected_users} ${people} affected · ${issue.event_count} ${events}`;
+      }
+      function rowFor(issue) {
+        const row = el("tr");
+        row.dataset.fingerprint = issue.issue_fingerprint;
+        const title = button(issue.exception_type || "Error", () => selectIssue(issue.issue_fingerprint), "row row-action");
+        const identity = el("td", null, "list-name");
+        const message = el("span", issue.exception_value || "No message");
+        message.title = message.textContent;
+        identity.append(title, message);
+        const badge = el("span", issue.status, "status-pill");
+        badge.dataset.state = issue.status;
+        const status = el("td",null,"narrow-hide");
+        status.append(badge);
+        const delta = issue.recent_count - issue.previous_count;
+        const change = el("td", (delta > 0 ? "+" : "") + delta, "num change optional-col" + (delta > 0 ? " increase" : ""));
+        change.title = issue.recent_count + " in the last seven days, " + issue.previous_count + " in the previous seven days";
+        const lastSeen = el("td",null,"narrow-hide");
+        const time = el("time", new Date(issue.last_seen_at).toLocaleDateString(undefined,{month:"short",day:"numeric"}));
+        time.dateTime = issue.last_seen_at;
+        time.title = formatTime(issue.last_seen_at);
+        lastSeen.append(time);
+        row.append(identity, status, el("td", String(issue.affected_users), "num"), el("td",String(issue.event_count),"num"), change, lastSeen);
+        return row;
+      }
+      function highlight() {
+        for (const row of queue.querySelectorAll("[data-fingerprint]")) {
+          if (row.dataset.fingerprint === params().get("issue"))
+            row.setAttribute("aria-current", "true");
+          else row.removeAttribute("aria-current");
+        }
+      }
+      async function loadQueue(offset = 0) {
+        const request = ++listVersion;
+        if (!offset) {
+          rows = [];
+          queue.replaceChildren(el("p", "Loading issues…", "muted"));
+        }
+        const body = await api("inbox", { ...filters(), offset });
+        if (request !== listVersion) return;
+        rows.push(...body.issues);
+        queue.replaceChildren();
+        if (rows.length) {
+          const frame = el("div", null, "surface table-scroll"), table = el("table");
+          const header = table.createTHead().insertRow();
+          for (const [label,cls] of [["Issue",""],["Status","narrow-hide"],["People","num"],["Occurrences","num"],["7-day change","num optional-col"],["Last seen","narrow-hide"]]) {
+            const cell = el("th",label,cls); cell.scope = "col"; header.append(cell);
+          }
+          table.createTBody().append(...rows.map(rowFor)); frame.append(table); queue.append(frame); highlight();
+        } else {
+          queue.append(el("p", "No issues match these filters.", "empty"));
+        }
+        if (body.next_offset != null)
+          queue.append(
+            button("More issues", () =>
+              loadQueue(body.next_offset).catch(problem),
+            ),
+          );
+      }
+      function facts(pairs) {
+        const dl = el("dl");
+        for (const [key, value] of pairs)
+          if (value != null && value !== "")
+            dl.append(el("dt", key), el("dd", value));
+        return dl;
+      }
+      function stackFor(ex) {
+        const group = el("section", null, "surface");
+        group.append(
+          el(
+            "h3",
+            [ex.type, ex.value].filter(Boolean).join(" · ") || "Stack trace", "card-head",
+          ),
+        );
+        const frames = ex.stacktrace?.frames || [];
+        if (!frames.length) {
+          group.append(el("p", "No stack frames captured.", "muted"));
+          return group;
+        }
+        const list = el("ol", null, "frames");
+        for (const raw of [...frames].reverse()) {
+          const frame = raw.original || raw,
+            row = el("li");
+          const loc = (f) =>
+            [f.filename || f.abs_path || "Unknown file", f.lineno, f.colno]
+              .filter((v) => v != null)
+              .join(":");
+          row.append(
+            el("strong", frame.function || raw.function || "(anonymous)"),
+            el("small", loc(frame), "muted"),
+          );
+          if (raw.original)
+            row.append(el("small", "Generated · " + loc(raw), "muted"));
+          if (frame.context_line != null)
+            row.append(
+              el(
+                "pre",
+                [
+                  ...(frame.pre_context || []),
+                  frame.context_line,
+                  ...(frame.post_context || []),
+                ].join("\n"),
+              ),
+            );
+          list.append(row);
+        }
+        group.append(list);
+        return group;
+      }
+      function showOccurrence(row, issue) {
+        details.dataset.open = "";
+        const back = button("All issues", () => selectIssue(null)),
+          title = el("h2", issue.exception_type || "Error");
+        const message = el("p", issue.exception_value || "No message");
+        const state = el(
+          "p",
+          issue.status + " · " + impact(issue),
+          "muted",
+        );
+        const actions = el("div", null, "actions");
+        for (const [label, status] of [
+          ["Resolve", "resolved"],
+          ["Ignore", "ignored"],
+          ["Reopen", "active"],
+        ])
+          if (status !== issue.status) {
+            actions.append(
+              button(label, async () => {
+                const guard = version;
+                for (const b of actions.querySelectorAll("button"))
+                  b.disabled = true;
+                try {
+                  await api(
+                    "status",
+                    {},
+                    {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        fingerprint: issue.issue_fingerprint,
+                        status,
+                      }),
+                    },
+                  );
+                  if (guard !== version) return;
+                  issue.status = status;
+                  notice.textContent =
+                    "Status saved. Warehouse counts update after ingestion.";
+                  if (filters().status !== "all" && filters().status !== status)
+                    rows = rows.filter(
+                      (r) => r.issue_fingerprint !== issue.issue_fingerprint,
+                    );
+                  for (const node of queue.querySelectorAll(
+                    "[data-fingerprint]",
+                  ))
+                    if (
+                      node.dataset.fingerprint === issue.issue_fingerprint &&
+                      !rows.some(
+                        (r) => r.issue_fingerprint === issue.issue_fingerprint,
+                      )
+                    )
+                      node.remove();
+                  showOccurrence(row, issue);
+                } catch (error) {
+                  if (guard === version) {
+                    problem(error);
+                    for (const b of actions.querySelectorAll("button"))
+                      b.disabled = false;
+                  }
+                }
+              }),
+            );
+          }
+        const header = el("header", null, "detail-heading"), summary = el("div");
+        summary.append(title, message, state);
+        header.append(summary, actions);
+        details.replaceChildren(back, header);
+        if (!row) {
+          details.append(el("p", "Occurrence unavailable.", "muted"));
+          return;
+        }
+        const occurrence = el("select");
+        occurrence.setAttribute("aria-label", "Occurrence");
+        for (const item of items) {
+          const o = el(
+            "option",
+            formatTime(item.event_time) + " · " + (item.actor_id || item.uuid),
+          );
+          o.value = item.uuid;
+          occurrence.append(o);
+        }
+        occurrence.value = row.uuid;
+        occurrence.addEventListener("change", () => {
+          const found = items.find((item) => item.uuid === occurrence.value);
+          setLocation({ occurrence: found.uuid });
+          showOccurrence(found, issue);
+        });
+        const controls = el("div", null, "detail-nav");
+        controls.append(occurrence);
+        if (occurrenceOffset != null)
+          controls.append(
+            button("Older occurrences", async (ev) => {
+              const btn = ev.currentTarget,
+                guard = version;
+              btn.disabled = true;
+              try {
+                const more = await api("occurrences", {
+                  fingerprint: issue.issue_fingerprint,
+                  offset: occurrenceOffset,
+                  limit: 20,
+                });
+                if (guard !== version) return;
+                occurrenceOffset = more.next_offset;
+                items.push(
+                  ...more.occurrences.filter(
+                    (o) => !items.some((i) => i.uuid === o.uuid),
+                  ),
+                );
+                showOccurrence(row, issue);
+              } catch (error) {
+                if (guard === version) {
+                  btn.disabled = false;
+                  problem(error);
+                }
+              }
+            }),
+          );
+        const columns = el("div", null, "issue-body");
+        const stacks = el("div"), context = el("section", null, "surface");
+        const occurrenceFacts = facts([["Person",row.actor_id],["Time",formatTime(row.event_time)],["Release",row.release],["URL",row.current_url],["Level",row.exception_level]]);
+        occurrenceFacts.className = "facts";
+        context.append(el("h3","Occurrence details","card-head"), occurrenceFacts);
+        columns.append(stacks,context); details.append(controls,columns);
+        if (row.session_id && row.event_time) {
+          const link = el("a", "Watch at exception", "action");
+          link.href =
+            "/replay?" +
+            new URLSearchParams({
+              session_id: row.session_id,
+              event_at: row.event_time,
+            });
+          controls.append(link);
+        } else {
+          details.append(el("p", "No replay session attached.", "muted"));
+        }
+        if (row.source_map_unavailable)
+          details.append(
+            el(
+              "p",
+              "Source map storage is unavailable. Showing captured frames.",
+              "muted",
+            ),
+          );
+        for (const ex of row.exceptions) stacks.append(stackFor(ex));
+        if (!row.exceptions.length) stacks.append(el("p","No stack frames captured.","empty"));
+      }
+      async function openFromUrl() {
+        const guard = ++version,
+          p = params(),
+          fp = p.get("issue"),
+          requested = p.get("occurrence");
+        notice.textContent = "";
+        highlight();
+        if (!fp) {
+          delete details.dataset.open;
+          details.replaceChildren(
+            el("p", "Select an issue to inspect an occurrence.", "muted"),
+          );
+          return;
+        }
+        details.dataset.open = "";
+        details.replaceChildren(el("p", "Loading occurrence…", "muted"));
+        const known = rows.find((row) => row.issue_fingerprint === fp);
+        const [issue, list, exact] = await Promise.all([
+          known ||
+            api("inbox", { fingerprint: fp, status: "all", limit: 1 }).then(
+              (b) => b.issues[0],
+            ),
+          api("occurrences", { fingerprint: fp, limit: 20 }),
+          requested
+            ? api("occurrences", {
+                fingerprint: fp,
+                occurrence: requested,
+                limit: 1,
+              }).then((b) => b.occurrences[0])
+            : null,
+        ]);
+        if (guard !== version) return;
+        if (!issue) {
+          details.replaceChildren(
+            button("All issues", () => selectIssue(null)),
+            el("p", "Issue unavailable."),
+          );
+          return;
+        }
+        items = list.occurrences;
+        occurrenceOffset = list.next_offset;
+        if (exact && !items.some((i) => i.uuid === exact.uuid))
+          items.unshift(exact);
+        const row = requested ? exact : items[0];
+        if (row) setLocation({ occurrence: row.uuid }, false);
+        showOccurrence(row, issue);
+      }
+      async function boot() {
+        const p = params();
+        byId("status").value = p.get("status") || "active";
+        byId("sort").value = p.get("sort") || "people";
+        byId("search").value = p.get("search") || "";
+        await Promise.all([loadQueue(), openFromUrl()]);
+      }
+      byId("filter").addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        setLocation({ ...filters(), issue: null, occurrence: null });
+        boot().catch(problem);
+      });
+      addEventListener("popstate", () => boot().catch(problem));
+      boot().catch(problem);
+    </script>
+  </body>
+</html>

@@ -633,6 +633,33 @@ fn router(state: AppState) -> Router {
         .merge(sourcemaps::routes())
         .merge(lifecycle::routes())
         .route("/", get(app_ui))
+        .route(
+            "/static/reviewer/hog.png",
+            get(|| async {
+                (
+                    [("content-type", "image/png")],
+                    &include_bytes!("../assets/reviewer/hog.png")[..],
+                )
+            }),
+        )
+        .route(
+            "/static/reviewer.css",
+            get(|| async {
+                (
+                    [("content-type", "text/css; charset=utf-8")],
+                    include_str!("reviewer.css"),
+                )
+            }),
+        )
+        .route(
+            "/static/insights-ui.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("insights_ui.js"),
+                )
+            }),
+        )
         .route("/analytics", get(app_ui))
         .route("/analytics/", get(app_ui))
         .route("/analytics/api/charts", get(product_analytics))
@@ -657,6 +684,7 @@ fn router(state: AppState) -> Router {
         .merge(sdk)
         .merge(review)
         .route("/internal/import/identity", post(identity_import::apply))
+        .route("/static/replay/:asset", get(ui::replay_asset))
         .route(
             "/errors/api/issues/:fingerprint/status",
             patch(update_error_issue_status).post(update_error_issue_status),

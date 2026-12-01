@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
-    response::{IntoResponse, Response},
+    response::{Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -356,6 +356,10 @@ fn validate_draft(value: &Value) -> Result<FeatureFlagStore, FlagControlError> {
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .route(
+            "/feature-flags",
+            get(|| async { Html(crate::ui::reviewer_html(include_str!("flag_control.html"))) }),
+        )
         .route("/feature-flags/api/config", get(current).put(publish))
         .route("/feature-flags/api/history", get(history))
         .route("/feature-flags/api/history/:revision", get(revision))

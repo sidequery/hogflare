@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Hogflare</title>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/rrweb-player@latest/dist/style.css" />
-    <script src="https://cdn.jsdelivr.net/npm/rrweb-player@latest/dist/index.js"></script>
+    <link rel="stylesheet" href="/static/replay/rrweb-player-1.0.0-alpha.4.css" />
+    <script src="/static/replay/rrweb-player-1.0.0-alpha.4.js"></script>
     <style>
       :root {
         color-scheme: light;
@@ -60,7 +60,6 @@
         display: grid;
         --rail-track: minmax(320px, 380px);
         --inspector-track: minmax(330px, 420px);
-        --analytics-nav-width: 320px;
         grid-template-columns: var(--rail-track) minmax(560px, 1fr) var(--inspector-track);
         height: 100vh;
         min-height: 0;
@@ -135,48 +134,29 @@
         --rail-track: 0px;
       }
 
-      .app.analytics-mode .rail {
-        position: fixed;
-        top: 0;
-        left: 0;
-        z-index: 30;
-        width: var(--analytics-nav-width);
-        height: 56px;
-        min-height: 56px;
-        border-right: 1px solid var(--line);
-        border-bottom: 1px solid var(--line);
-        background: var(--surface);
-        pointer-events: auto;
-      }
-
-      .app.analytics-mode .rail-content {
-        display: block;
-      }
-
-      .app.analytics-mode .topbar {
-        border-bottom: 0;
-      }
-
-      .app.analytics-mode .status {
-        display: none !important;
-      }
-
-      .app.analytics-mode .rail-body,
-      .app.analytics-mode .rail-dock {
-        display: none;
-      }
+      .app.analytics-mode .rail { display: none; }
 
       .app.analytics-mode .stage {
         grid-column: 1 / -1;
         grid-template-rows: auto minmax(0, 1fr);
       }
 
-      .app.analytics-mode .stage-title,
-      .app.analytics-mode .stage-head .actions {
+      .app.analytics-mode .stage-head {
+        min-height: 76px;
+        height: auto;
+        padding: 16px clamp(16px, 2.2vw, 32px);
+        background: #fdfdfb;
+        border-bottom: 0;
+      }
+      .app.analytics-mode .stage-title strong {
+        color: #292824;
+        font: 690 clamp(22px, 2vw, 29px)/1.2 var(--workspace-font);
+        letter-spacing: -.045em;
+      }
+      .app.analytics-mode .stage-title span, .app.analytics-mode #reload {
         display: none;
       }
 
-      .topbar,
       .stage-head,
       .inspector-head {
         height: 56px;
@@ -187,36 +167,6 @@
       .inspector-head {
         display: flex;
         align-items: center;
-      }
-
-      .topbar {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        justify-content: space-between;
-      }
-
-      .topbar-primary {
-        display: flex;
-        align-items: center;
-        min-width: 0;
-        gap: 12px;
-      }
-
-      .brand-mark {
-        flex: 0 0 auto;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 28px;
-        height: 32px;
-        color: var(--ink);
-      }
-
-      .brand-mark svg {
-        display: block;
-        width: 28px;
-        height: 32px;
       }
 
       h1,
@@ -286,30 +236,6 @@
         }
       }
 
-      .section-switch {
-        display: flex;
-        align-items: center;
-        min-width: 0;
-        gap: 2px;
-      }
-
-      .section-button {
-        height: 28px;
-        border: 0;
-        border-radius: 999px;
-        background: transparent;
-        color: var(--muted);
-        padding: 0 10px;
-        font-size: 12px;
-        font-weight: 720;
-        white-space: nowrap;
-      }
-
-      .section-button[aria-selected="true"] {
-        background: var(--ink);
-        color: var(--surface);
-      }
-
       .mode-switch {
         display: flex;
         gap: 5px;
@@ -347,6 +273,62 @@
         display: grid;
         grid-template-rows: auto auto minmax(0, 1fr);
         min-height: 0;
+      }
+
+      .replay-filters {
+        max-height: 48vh;
+        overflow: auto;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .replay-filters summary,
+      .replay-facts > summary,
+      .recording-activity summary {
+        padding: 10px 12px;
+        color: var(--muted);
+        cursor: pointer;
+        font-weight: 600;
+      }
+
+      .replay-filters .filters { border-bottom: 0; }
+      .replay-mode .select-row { grid-template-columns: minmax(0, 1fr); }
+      .replay-mode .select-field {
+        grid-template-columns: auto minmax(0, 1fr);
+        align-items: center;
+        gap: 8px;
+      }
+      .replay-mode .select-field input {
+        min-width: 0;
+        width: 100%;
+        padding: 5px 8px;
+        border: 1px solid var(--line);
+        border-radius: 5px;
+      }
+      .replay-mode .rail,
+      .replay-mode .rail-content,
+      .replay-mode .rail-body,
+      .replay-mode .results-pane,
+      .replay-mode .result-controls { grid-template-columns: minmax(0, 1fr); }
+      .replay-mode .rail-dock .status { margin-right: auto; }
+      .replay-mode.rail-collapsed .rail-dock .status { display: none; }
+      .replay-mode .row-meta span { max-width: 100%; overflow-wrap: anywhere; }
+      .replay-mode .row-title, .replay-mode .stage-title strong { font-family: inherit; }
+      .recording-activity { border-top: 1px solid var(--line); }
+      .funnel-cohort {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 4px 6px;
+        margin-top: 4px;
+      }
+      .funnel-cohort strong { flex: 1; font-size: 11px; }
+      .funnel-population { margin-bottom: 6px; font-size: 12px; }
+      .funnel-pages { display: flex; gap: 6px; margin-top: 6px; }
+      .replay-mode .result-controls { max-height: 44vh; overflow: auto; }
+      .replay-mode :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+      @media (max-width:760px) {
+        .replay-mode .result-list { max-height: 32vh; }
+        .replay-mode .stage-head { height: auto; }
       }
 
       .result-controls {
@@ -617,7 +599,6 @@
       .button:disabled,
       .preset-button:disabled,
       .mode-button:disabled,
-      .section-button:disabled,
       .chip-button:disabled,
       .analytics-filter-trigger:disabled {
         cursor: wait;
@@ -706,7 +687,7 @@
       }
 
       .app.rail-collapsed .rail-dock {
-        left: 12px;
+        left: calc(var(--workspace-width, 0px) + 12px);
       }
 
       .app.inspector-collapsed .inspector-dock {
@@ -883,15 +864,25 @@
         color: var(--danger);
       }
 
+      .chart-overview, .insight-dialog {
+        --bg: #f7f6f3;
+        --line: var(--workspace-edge, #dfddd7);
+        --ink: var(--workspace-ink, #292824);
+        --muted: var(--workspace-muted, #67665f);
+        --surface: #fff;
+        --surface-soft: #f5f4ef;
+        --accent: #6254d8;
+        color: var(--ink);
+      }
+      .analytics-mode .player-wrap { background: #fbfaf8; }
       .chart-overview {
         display: grid;
-        grid-template-rows: auto auto minmax(286px, 0.85fr) auto;
-        gap: 0;
-        min-height: 100%;
-        width: calc(100% + 2px);
-        max-width: none;
-        margin-inline: -1px;
-        overflow: auto;
+        align-content: start;
+        gap: 16px;
+        width: 100%;
+        padding: 16px clamp(16px, 2.2vw, 32px) 32px;
+        --series: #6254d8;
+        --series-prior: #a79fc7;
       }
 
       .analytics-control-bar {
@@ -900,10 +891,7 @@
         justify-content: space-between;
         min-width: 0;
         gap: 12px;
-        min-height: 44px;
-        border-bottom: 1px solid var(--line);
-        background: var(--surface);
-        padding: 7px 12px;
+        min-height: 34px;
       }
 
       .analytics-control-left,
@@ -919,6 +907,48 @@
         flex: 1 1 auto;
         flex-wrap: wrap;
       }
+
+      .analytics-control-bar { flex-wrap: wrap; }
+      .insight-dialog { width: min(520px, calc(100% - 32px)); max-height: 82vh; padding: 20px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: var(--surface); box-shadow: 0 12px 48px #27241926; }
+      .insight-dialog::backdrop { background: rgba(20, 26, 32, .32); }
+      .insight-dialog header, .insight-list-row { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+      .insight-dialog h2 { font-size: 16px; margin: 0; }
+      .insight-dialog form, .insight-dialog label, .insight-dialog .insight-results { display: grid; gap: 6px; }
+      .insight-dialog form, .insight-dialog .insight-results { margin-top: 14px; gap: 12px; }
+      .insight-dialog input:not([type=checkbox]), .insight-dialog select { font: inherit; border: 1px solid var(--line); color: var(--ink); background: var(--surface); padding: 8px; border-radius: 4px; width: 100%; }
+      .insight-dialog input[type=checkbox] { margin: 0 8px 0 0; }
+      .insight-dialog label.insight-toggle { display: block; }
+      .insight-dialog p { margin: 8px 0 0; }
+      .insight-dialog [role=status], .insight-previous { color: var(--muted); font-size: 12px; }
+      .insight-dialog [role=status]:empty { display: none; }
+      .insight-dialog [hidden] { display: none; }
+      .insight-list-row { border-bottom: 1px solid var(--line); padding: 8px 0; overflow-wrap: anywhere; }
+      .insight-dialog a { color: var(--ink); text-decoration: underline; }
+      .insight-point { cursor: pointer; }
+      .insight-point:focus { outline: 2px solid currentColor; }
+      .insight-breakdown-actions { display: grid; grid-template-columns: minmax(0, 1fr) 26px; align-items: center; gap: 4px; }
+      .chart-overview .button, .analytics-filter-trigger, .analytics-date-trigger {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        min-height: 32px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: var(--surface);
+        color: var(--ink);
+        box-shadow: 0 1px 0 #261f1b0a;
+        cursor: pointer;
+        padding: 4px 9px;
+        font: inherit;
+        font-size: 12px;
+        font-weight: 550;
+      }
+      .chart-overview .button:hover, .analytics-filter-trigger:hover, .analytics-date-trigger:hover { background: var(--surface-soft); }
+      .chart-overview .insight-save { background: var(--ink); border-color: var(--ink); color: var(--surface); }
+      .chart-overview .insight-save:hover { background: #47423d; }
+      .chart-overview .insight-breakdown-actions .button { min-width: 24px; min-height: 26px; background: transparent; border: 0; box-shadow: none; padding: 0; color: var(--muted); }
+      .analytics-glyph { width: 15px; height: 15px; flex: none; }
 
       .analytics-control-right {
         flex: 0 0 auto;
@@ -945,40 +975,17 @@
         display: none;
       }
 
-      .analytics-filter-trigger,
-      .analytics-date-trigger {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        height: 30px;
-        border: 0;
-        border-radius: 0;
-        background: transparent;
-        color: var(--muted);
-        transition:
-          color 140ms ease,
-          transform 140ms ease;
-      }
-
-      .analytics-filter-trigger {
-        width: 30px;
-      }
-
       .analytics-filter-trigger svg {
         display: block;
-        width: 18px;
-        height: 18px;
+        width: 14px;
+        height: 14px;
         stroke-width: 1.9;
       }
 
       .analytics-date-trigger {
         gap: 8px;
         min-width: 0;
-        padding: 0;
         color: var(--ink);
-        font-family: var(--mono);
-        font-size: 12px;
-        font-weight: 720;
       }
 
       .analytics-date-trigger svg {
@@ -1085,22 +1092,23 @@
 
       .metric-grid {
         display: grid;
-        grid-template-columns: repeat(5, minmax(0, 1fr));
-        border-bottom: 1px solid var(--line);
+        grid-template-columns: repeat(auto-fit, minmax(min(138px, 100%), 1fr));
+        gap: 8px;
       }
 
       .metric-card {
         display: grid;
-        gap: 2px;
+        align-content: start;
+        gap: 4px;
         min-width: 0;
-        min-height: 58px;
+        min-height: 90px;
         appearance: none;
-        border: 0;
-        border-right: 1px solid var(--line);
-        background: transparent;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--surface);
         color: inherit;
         font: inherit;
-        padding: 9px 12px;
+        padding: 12px 14px;
         text-align: left;
       }
 
@@ -1114,13 +1122,12 @@
       }
 
       .metric-card.is-selected {
-        background: var(--surface-soft);
-        box-shadow: inset 0 -2px 0 var(--accent);
+        background: #f5f3ff;
+        border-color: #a69cde;
       }
-
-      .metric-card:last-child {
-        border-right: 0;
-      }
+      .metric-card.is-selectable:hover { border-color: var(--series); }
+      .metric-card.is-selected > span:first-child { color: #5246a1; }
+      .metric-card > span:first-child { font-size: 12px; font-weight: 550; }
 
       .metric-card:focus-visible,
       .breakdown-row:focus-visible {
@@ -1137,8 +1144,12 @@
 
       .metric-card strong {
         overflow: hidden;
-        font-family: var(--mono);
-        font-size: 16px;
+        font-family: inherit;
+        font-size: clamp(22px, 2.2vw, 30px);
+        font-weight: 630;
+        line-height: 1.12;
+        letter-spacing: -.035em;
+        font-variant-numeric: tabular-nums;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
@@ -1162,6 +1173,9 @@
         min-height: 0;
         min-width: 0;
         overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--surface);
       }
 
       .chart-panel-head {
@@ -1170,7 +1184,7 @@
         justify-content: space-between;
         flex-wrap: nowrap;
         gap: 12px;
-        padding: 9px 12px 4px;
+        padding: 13px 16px;
       }
 
       .chart-panel-head .label {
@@ -1179,6 +1193,13 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+        margin: 0;
+        text-transform: none;
+        letter-spacing: -.015em;
+        font-family: inherit;
+        font-size: 15px;
+        font-weight: 625;
+        color: var(--ink);
       }
 
       .chart-panel-head .chart-meta {
@@ -1196,22 +1217,26 @@
 
       .chart-canvas {
         position: relative;
-        min-height: 230px;
-        padding: 2px 12px 10px;
+        min-height: 0;
+        height: clamp(206px, 25vh, 315px);
+        padding: 0 16px 4px 8px;
       }
 
       .chart-svg {
         display: block;
         width: 100%;
         height: 100%;
-        min-height: 220px;
+        min-height: 0;
       }
 
       .chart-legend {
         display: flex;
+        align-items: center;
         flex-wrap: wrap;
-        gap: 7px 12px;
+        gap: 6px 14px;
+        padding: 0 16px 12px;
       }
+      .chart-note { margin-left: auto; color: var(--muted); }
 
       .legend-key {
         display: inline-flex;
@@ -1228,19 +1253,21 @@
 
       .breakdown-grid {
         display: grid;
-        grid-auto-flow: dense;
-        grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-        background: var(--surface);
-        overflow: hidden;
-        padding: 1px 0 0 1px;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        align-items: start;
+        gap: 16px;
       }
+      .breakdown-grid .chart-panel:only-child { grid-column: 1 / -1; }
 
       .breakdown-list {
         display: grid;
         align-content: start;
         gap: 0;
-        padding: 4px 0 0;
+        padding: 0 12px 8px;
       }
+      .breakdown-columns { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 -12px 4px; padding: 7px 16px; border-block: 1px solid var(--line); background: var(--bg); color: var(--muted); font-size: 11px; font-weight: 600; }
+      .breakdown-columns.has-actions { padding-right: 48px; }
+      .breakdown-list > .insight-breakdown-actions + .insight-breakdown-actions { border-top: 1px solid var(--line); }
 
       .skeleton-line,
       .skeleton-row::before,
@@ -1295,14 +1322,6 @@
         }
       }
 
-      .breakdown-grid .chart-panel {
-        box-sizing: border-box;
-        border: 1px solid var(--line);
-        background: var(--surface);
-        margin: -1px 0 0 -1px;
-        overflow: hidden;
-      }
-
       .breakdown-row {
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;
@@ -1318,7 +1337,8 @@
         cursor: pointer;
         font: inherit;
         overflow: hidden;
-        padding: 4px 12px;
+        min-height: 34px;
+        padding: 6px;
         text-align: left;
       }
 
@@ -1341,9 +1361,10 @@
 
       .breakdown-row::before {
         position: absolute;
-        inset: 0 auto 0 0;
+        inset: 5px auto 5px 0;
         width: var(--bar-width, 0%);
-        background: rgba(107, 124, 255, 0.12);
+        border-radius: 4px;
+        background: #ece9fc;
         content: "";
       }
 
@@ -1352,7 +1373,7 @@
         z-index: 1;
         overflow: hidden;
         min-width: 0;
-        font-size: 11px;
+        font-size: 13px;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
@@ -1362,8 +1383,8 @@
         z-index: 1;
         min-width: max-content;
         color: var(--muted);
-        font-family: var(--mono);
-        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        font-size: 12px;
         font-weight: 650;
         text-align: right;
       }
@@ -1557,14 +1578,12 @@
           border-bottom: 1px solid var(--line);
         }
 
-        .app.analytics-mode {
-          --analytics-nav-width: 100vw;
+        .app.analytics-mode .stage-head {
+          flex-direction: row;
+          align-items: center;
+          min-height: 64px;
         }
-
-        .app.analytics-mode .rail {
-          width: 100vw;
-          border-right: 0;
-        }
+        .app.analytics-mode .stage-head .actions { width: auto; }
 
         .filters {
           grid-template-columns: 1fr;
@@ -1584,51 +1603,213 @@
           width: 100%;
         }
 
-        .analytics-control-bar,
-        .analytics-control-right {
-          align-items: flex-start;
-          flex-direction: column;
+        .chart-overview { padding: 12px; gap: 12px; }
+        .analytics-control-bar, .analytics-control-left, .analytics-control-right { gap: 6px; flex-wrap: wrap; margin-left: 0; }
+        .analytics-control-bar { justify-content: flex-start; }
+        .analytics-control-right { max-width: 100%; }
+        .analytics-active-filters:not(:empty) { flex-basis: 100%; }
+        .analytics-date-menu { position: static; }
+        .analytics-date-popover { width: min(360px, calc(100vw - 24px)); }
+        .analytics-control-bar { position: relative; }
+        .analytics-filter-popover { width: min(286px, calc(100vw - 24px)); }
+        .analytics-filter-menu { position: static; }
+        .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .metric-grid > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+        @media (min-width: 350px) {
+          .metric-grid:has(> :nth-child(5):last-child) { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+          .metric-grid:has(> :nth-child(5):last-child) > * { grid-column: span 2; }
+          .metric-grid:has(> :nth-child(5):last-child) > :nth-last-child(-n+2) { grid-column: span 3; }
         }
-
-        .analytics-control-right {
-          margin-left: 0;
-        }
-
-        .metric-grid,
-        .breakdown-grid {
-          grid-template-columns: 1fr;
-        }
+        .metric-card { min-height: 74px; padding: 10px 12px; }
+        .chart-panel-head { padding: 10px 12px; gap: 6px; }
+        .chart-note { margin-left: 0; }
+        .breakdown-grid { grid-template-columns: 1fr; gap: 12px; }
+        .chart-overview .explore-trend { font-size: 0; gap: 0; min-width: 32px; }
 
       }
+      .replay-heading, .replay-avatar, .replay-address { display: none; }
+      .app.replay-mode {
+        --replay-paper: #faf9f6;
+        --replay-edge: #dedbd4;
+        --replay-muted: #65635e;
+        --replay-highlight: #eeeae2;
+        color: #292925;
+        background: var(--replay-paper);
+        padding: 18px 14px 14px;
+        gap: 10px;
+        grid-template-rows: auto minmax(0, 1fr);
+        grid-template-columns: var(--rail-track) minmax(0, 1fr) var(--inspector-track);
+      }
+      .replay-mode .replay-heading {
+        display: grid;
+        gap: 13px;
+        grid-column: 1 / -1;
+        grid-row: 1;
+        border-bottom: 1px solid var(--replay-edge);
+      }
+      .replay-heading h1 {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        font-size: 23px;
+        font-weight: 650;
+        letter-spacing: -.65px;
+      }
+      .replay-heading h1 svg { width: 25px; height: 25px; color: #56534c; }
+      .replay-mode .replay-heading .mode-switch { display: flex; gap: 14px; }
+      .replay-heading .mode-button {
+        background: transparent;
+        border: 0;
+        border-radius: 0;
+        border-bottom: 2px solid transparent;
+        padding: 0 2px 8px;
+        color: var(--replay-muted);
+        font-size: 13px;
+        font-weight: 550;
+      }
+      .replay-heading .mode-button[aria-selected="true"] { border-color: currentColor; color: #292925; }
+      .replay-mode > :is(.rail,.stage,.inspector) {
+        grid-row: 2;
+        border: 1px solid var(--replay-edge);
+        border-radius: 7px;
+        background: #fff;
+        min-height: 0;
+      }
+      .replay-mode .rail { grid-column: 1; }
+      .replay-mode .rail-content { grid-template-rows: minmax(0,1fr); }
+      .replay-mode .rail-body { grid-template-rows: auto auto minmax(0,1fr); }
+      .replay-mode .result-controls { padding: 10px; }
+      .replay-mode .result-controls:has(.mode-options.is-hidden) { display: none; }
+      .replay-mode .rail-body:has(.mode-options.is-hidden) { grid-template-rows: auto minmax(0,1fr); }
+      .replay-mode .replay-filters { border-bottom: 1px solid var(--replay-edge); }
+      .replay-mode .replay-filters summary {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-height: 42px;
+        color: inherit;
+        font-size: 13px;
+      }
+      .replay-filters summary svg { width: 14px; height: 14px; }
+      .replay-range { margin-left: auto; font-size: 11px; color: var(--replay-muted); font-weight: 450; }
+      .replay-mode .results-head, .replay-mode .timeline-head {
+        justify-content: start;
+        gap: 7px;
+        background: var(--replay-paper);
+        padding: 8px 11px;
+      }
+      .replay-mode :is(.results-head,.timeline-head) .label { font-size: 12px; color: #44423c; }
+      .replay-mode .count { font-family: inherit; font-size: 10px; font-weight: 600; line-height: 16px; background: #eae7df; border-radius: 4px; padding: 0 5px; }
+      .replay-mode .row-button { padding: 12px; border-color: var(--replay-edge); }
+      .replay-mode .recording-row { grid-template-columns: minmax(0,1fr) auto; gap: 4px 7px; }
+      .replay-mode .row-button.is-selected {
+        background: var(--replay-highlight);
+        box-shadow: inset 3px 0 #6f6553;
+      }
+      .recording-duration, .timeline-time { font-variant-numeric: tabular-nums; }
+      .recording-duration { font: 11px/18px var(--mono); color: #49453e; }
+      .recording-url, .recording-date { grid-column: 1/-1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--replay-muted); font-size: 11px; }
+      .replay-mode .stage {
+        grid-column: 2;
+        grid-template-rows: auto auto minmax(0,1fr);
+        overflow: hidden;
+      }
+      .replay-mode .stage:has(.replay-address[hidden]) { grid-template-rows: auto minmax(0,1fr); }
+      .replay-mode .stage-head { height: auto; min-height: 57px; gap: 8px; padding: 9px 11px; }
+      .replay-mode .stage-head .actions { gap: 5px; margin-left: auto; }
+      .replay-mode .stage-title strong { font-size: 14px; }
+      .replay-mode .stage-title span { font-size: 11px; }
+      .replay-mode .replay-avatar:not(:empty) {
+        display: grid;
+        flex: 0 0 30px;
+        height: 30px;
+        place-items: center;
+        border-radius: 6px;
+        background: #dfd5f0;
+        color: #504464;
+        font-size: 15px;
+        font-weight: 650;
+      }
+      .replay-mode .replay-address:not([hidden]) {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 12px;
+        color: var(--replay-muted);
+        border-bottom: 1px solid var(--replay-edge);
+        font-size: 11px;
+      }
+      .replay-address svg { flex: 0 0 14px; height: 14px; }
+      .replay-address span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .replay-mode .player-wrap, .replay-mode #player .rr-player__frame {
+        background-color: #eeede8;
+        background-image: radial-gradient(#d3d0c7 .7px,transparent .8px);
+        background-size: 8px 8px;
+      }
+      .replay-mode #player .rr-controller { align-items: stretch; padding: 6px 10px; border-top: 1px solid var(--replay-edge); }
+      .replay-mode #player .rr-timeline { width: 100%; gap: 9px; }
+      .replay-mode #player .rr-timeline__time { width: auto; color: #393832; font: 11px var(--mono); }
+      .replay-mode #player .rr-progress { background: #ddd9d1; }
+      .replay-mode #player .rr-progress__step { background: #998e79; }
+      .replay-mode #player .rr-progress__handler { background: #44403a; width: 11px; height: 14px; border-radius: 3px; }
+      .replay-mode #player .rr-controller__btns { justify-content: start; gap: 3px; }
+      .replay-mode #player .rr-controller__btns button { width: 27px; height: 27px; border-radius: 5px; font-size: 11px; }
+      .replay-mode #player .rr-controller__btns button.active { background: #ece9e2; color: #24231f; font-weight: 650; }
+      .replay-mode #player .rr-controller__btns button:first-child { background: #34332f; color: white; margin-right: 3px; }
+      .replay-mode #player .rr-controller__btns button svg { fill: currentColor; }
+      .replay-mode #player .rr-controller__btns button:last-child { margin-left: auto; }
+      .replay-mode #player .switch label::before { background: #c8c4bb; }
+      .replay-mode #player .switch input:checked + label::before { background: #625d51; }
+      .replay-mode .inspector { grid-column: 3; }
+      .replay-mode .inspector-head { height: 42px; padding: 8px 12px; }
+      .replay-mode .inspector-head h2 { font-size: 14px; }
+      .replay-mode .replay-facts > summary, .replay-mode .recording-activity summary { padding: 9px 12px; font-size: 12px; }
+      .replay-mode .replay-facts[open] { overflow: auto; max-height: 35vh; }
+      .replay-mode .timeline-row { align-items: baseline; grid-template-columns: max-content minmax(0,1fr); gap: 8px; padding: 10px; }
+      .replay-mode .timeline-time { padding: 2px 4px; border-radius: 4px; background: #f1efe9; color: #514e47; }
+      .replay-mode .timeline-row[aria-current="time"] { background: #f1edf8; }
+      .replay-mode .timeline-row[aria-current="time"] .timeline-time { color: #514168; background: #e4dcef; }
+      .replay-mode .timeline-main span { margin-top: 2px; }
+      .replay-mode .panel-dock { min-height: 38px; padding: 5px 8px; border-radius: 0 0 6px 6px; }
+      .replay-mode .panel-toggle { border-radius: 5px; box-shadow: none; height: 25px; width: 27px; }
+      .replay-mode .button.secondary { border: 1px solid var(--replay-edge); border-radius: 5px; padding: 0 8px; height: 27px; font-size: 11px; }
+      @media(min-width:1181px) {
+        .app.replay-mode:not(.rail-collapsed) { --rail-track: clamp(200px,17vw,290px); }
+        .app.replay-mode:not(.inspector-collapsed) { --inspector-track: clamp(210px,18vw,315px); }
+      }
+      @media (min-width:761px) and (max-width:1180px) {
+        .app.replay-mode { grid-template-columns: var(--rail-track) minmax(0,1fr); grid-template-rows: auto auto auto; }
+        .app.replay-mode:not(.rail-collapsed) { --rail-track: 205px; }
+        .replay-mode .stage { min-height: 375px; }
+        .replay-mode .inspector { grid-row: 3; grid-column: 1/-1; }
+      }
+      @media (max-width:760px) {
+        .app.replay-mode { grid-template-columns: minmax(0,1fr); grid-template-rows: repeat(4,auto); padding: 12px 8px; gap: 8px; }
+        .replay-mode .stage, .replay-mode .rail, .replay-mode .inspector { grid-column: 1; }
+        .replay-mode .stage { grid-row: 2; }
+        .replay-mode .inspector { grid-row: 3; }
+        .replay-mode .rail { grid-row: 4; }
+        .replay-mode .stage-head { flex-direction: row; align-items: center; gap: 6px; }
+        .replay-mode .stage-head .actions { width: auto; }
+        .replay-mode .replay-heading { gap: 9px; }
+        .replay-mode .timeline-list { max-height: 34vh; }
+        .replay-mode .panel-dock { min-height: 30px; }
+      }
     </style>
+  <link rel="stylesheet" href="/static/reviewer.css" />
   </head>
   <body>
+    <!-- reviewer-navigation -->
     <main class="app" id="app">
       <aside class="rail" id="rail">
         <div class="rail-content" id="railContent">
-          <header class="topbar">
-            <div class="topbar-primary">
-              <span class="brand-mark" aria-label="Hogflare" role="img">
-                <svg viewBox="0 0 733 868" aria-hidden="true" focusable="false">
-                  <path
-                    fill="currentColor"
-                    d="M253 19 L253 24 L260 30 L259 32 L253 33 L250 36 L231 43 L209 56 L187 72 L176 67 L170 67 L169 73 L180 78 L166 91 L156 88 L142 89 L141 92 L143 94 L156 96 L159 99 L145 113 L130 133 L115 157 L113 164 L103 181 L87 230 L82 262 L62 271 L53 279 L53 282 L57 282 L69 276 L78 274 L75 293 L62 300 L55 307 L55 311 L59 311 L70 304 L72 305 L63 341 L60 361 L58 364 L58 370 L54 381 L54 387 L47 410 L46 421 L44 423 L42 438 L39 444 L39 452 L31 479 L29 496 L27 498 L16 550 L14 552 L13 562 L11 565 L7 593 L4 599 L0 644 L6 680 L9 681 L12 686 L12 691 L14 692 L16 701 L24 719 L35 737 L48 753 L59 764 L87 785 L115 797 L120 801 L142 807 L170 810 L354 809 L356 813 L355 825 L357 826 L356 840 L361 853 L373 861 L393 865 L413 864 L426 856 L426 844 L428 843 L424 834 L422 815 L425 809 L479 809 L481 812 L482 824 L480 835 L483 836 L481 841 L483 842 L490 857 L496 861 L517 867 L541 867 L550 861 L554 851 L554 842 L549 817 L550 810 L564 808 L577 809 L616 800 L627 796 L634 790 L639 789 L643 785 L655 779 L688 749 L699 734 L713 709 L716 698 L719 696 L722 682 L726 681 L728 677 L732 649 L730 609 L723 589 L718 562 L716 561 L713 541 L708 528 L704 503 L701 499 L696 471 L691 458 L691 452 L670 368 L666 344 L657 314 L654 294 L652 292 L649 275 L647 273 L647 265 L643 257 L645 252 L663 245 L677 234 L688 222 L699 201 L706 169 L702 125 L710 105 L709 92 L705 86 L690 78 L668 74 L646 74 L625 78 L604 86 L574 107 L553 85 L554 72 L552 69 L547 71 L546 77 L544 78 L530 67 L530 59 L526 47 L522 47 L522 59 L520 60 L493 43 L462 29 L424 18 L398 14 L396 9 L388 0 L384 2 L387 13 L371 11 L332 13 L301 18 L299 20 L268 27 L257 19 Z"
-                  />
-                </svg>
-              </span>
-              <nav class="section-switch" aria-label="Viewer section">
-                <button class="section-button" id="analyticsSection" type="button" aria-selected="true">
-                  Analytics
-                </button>
-                <button class="section-button" id="replaySection" type="button" aria-selected="false">
-                  Replays
-                </button>
-              </nav>
-            </div>
-            <span class="status" id="status" hidden>idle</span>
-          </header>
 
           <section class="rail-body">
+          <details class="replay-filters" id="advancedReplayFilters">
+          <summary>
+            <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M2 3h16l-6.7 7.8v4.8l-2.7 1.5v-6.3z"/></svg>
+            <span>Filters</span><span class="replay-range" id="replayRange">Date range</span>
+          </summary>
           <form class="filters" id="filters">
             <div class="date-range" role="group" aria-labelledby="dateRangeLabel">
               <span class="label date-range-label" id="dateRangeLabel">Date range</span>
@@ -1702,6 +1883,10 @@
                 <input id="dimension" type="hidden" value="events.event_type" />
               </div>
               <input id="semanticFilters" name="semantic_filters" type="hidden" />
+              <input name="property_key" type="hidden" />
+              <input name="property_value" type="hidden" />
+              <input name="breakdown_property" type="hidden" />
+              <input name="compare_previous" type="hidden" />
               <div class="semantic-filter-block is-hidden" id="semanticFilterBlock">
                 <span class="label">Active filters</span>
                 <div
@@ -1737,43 +1922,17 @@
               <button class="button secondary" id="clear" type="button" data-section="replays">Clear</button>
             </div>
           </form>
+          </details>
 
           <section class="result-controls" id="resultControls" aria-label="Replay result controls">
-            <nav class="mode-switch" aria-label="Replay result type">
-              <button class="mode-button" id="sessionMode" type="button" aria-selected="true">
-                Sessions
-              </button>
-              <button class="mode-button" id="eventMode" type="button" aria-selected="false">
-                Events
-              </button>
-              <button class="mode-button" id="funnelMode" type="button" aria-selected="false">
-                Funnel
-              </button>
-              <button class="mode-button" id="frictionMode" type="button" aria-selected="false">
-                Friction
-              </button>
-              <button class="mode-button" id="personMode" type="button" aria-selected="false">
-                Person
-              </button>
-            </nav>
             <div class="mode-options" id="modeOptions">
               <div class="mode-panel mode-field" data-modes="funnels">
                 <input id="steps" name="steps" form="filters" type="hidden" />
                 <span class="label">Funnel steps</span>
-                <div class="select-row" id="funnelStepControls">
-                  <label class="select-field">
-                    <span class="label">Step 1</span>
-                    <select data-step-index="0" aria-label="Funnel step 1"></select>
-                  </label>
-                  <label class="select-field">
-                    <span class="label">Step 2</span>
-                    <select data-step-index="1" aria-label="Funnel step 2"></select>
-                  </label>
-                  <label class="select-field">
-                    <span class="label">Step 3</span>
-                    <select data-step-index="2" aria-label="Funnel step 3"></select>
-                  </label>
-                </div>
+                <div class="select-row" id="funnelStepControls"></div>
+                <button class="chip-button" type="button" id="addFunnelStep">Add step</button>
+                <datalist id="replayEventNames"></datalist>
+                <div id="funnelCohorts" aria-label="Funnel contributors"></div>
               </div>
               <div class="mode-panel mode-field" data-modes="friction">
                 <input id="signal" name="signal" form="filters" type="hidden" />
@@ -1801,6 +1960,7 @@
           </section>
         </div>
         <div class="panel-dock rail-dock">
+          <span class="status" id="status" hidden role="status">idle</span>
           <button
             class="panel-toggle"
             id="toggleRail"
@@ -1843,8 +2003,24 @@
         </div>
       </aside>
 
+      <header class="replay-heading">
+        <h1>
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="3"/><path d="m10 9 5 3-5 3z"/>
+          </svg>
+          Session replay
+        </h1>
+        <nav class="mode-switch" aria-label="Replay result type">
+          <button class="mode-button" id="sessionMode" type="button" aria-selected="true">Recordings</button>
+          <button class="mode-button" id="eventMode" type="button" aria-selected="false">Events</button>
+          <button class="mode-button" id="funnelMode" type="button" aria-selected="false">Funnel</button>
+          <button class="mode-button" id="frictionMode" type="button" aria-selected="false">Friction</button>
+          <button class="mode-button" id="personMode" type="button" aria-selected="false">Person</button>
+        </nav>
+      </header>
       <section class="stage">
         <header class="stage-head">
+          <span class="replay-avatar" id="replayAvatar" aria-hidden="true"></span>
           <div class="stage-title">
             <strong id="activeTitle">No session selected</strong>
             <span id="activeSubtitle">Search replay sessions or choose an event.</span>
@@ -1854,6 +2030,10 @@
             <button class="button secondary" id="reload" type="button">Reload</button>
           </div>
         </header>
+        <div class="replay-address" id="replayAddress" hidden>
+          <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="10" cy="10" r="7"/><ellipse cx="10" cy="10" rx="3" ry="7"/><path d="M3 10h14"/></svg>
+          <span id="replayLocation"></span>
+        </div>
         <div class="player-wrap">
           <div id="player">
             <div class="empty">
@@ -1869,7 +2049,9 @@
           <header class="inspector-head">
             <h2 id="inspectorTitle">Session context</h2>
           </header>
-          <section class="facts" aria-label="Session facts">
+          <details class="replay-facts">
+            <summary>Session details</summary>
+            <section class="facts" aria-label="Session facts">
             <div class="fact">
               <span id="detailDistinctLabel">User</span>
               <strong id="detailDistinct">-</strong>
@@ -1895,6 +2077,7 @@
               <strong id="detailUrl">-</strong>
             </div>
           </section>
+          </details>
           <section class="timeline">
             <div class="timeline-head">
               <span class="label" id="timelineLabel">Activity timeline</span>
@@ -1951,6 +2134,7 @@
       </aside>
     </main>
 
+    <script src="/static/insights-ui.js"></script>
     <script>
       const els = {
         app: document.getElementById("app"),
@@ -2020,6 +2204,10 @@
         sessions: [],
         events: [],
         funnels: [],
+        funnelOffset: 0,
+        funnelAsOf: null,
+        funnelPreviousOffsets: [],
+        funnelFilterKey: null,
         friction: [],
         person: null,
         selectedSession: null,
@@ -2190,16 +2378,6 @@
         ),
       );
 
-      const funnelEventOptions = [
-        "",
-        "Viewed Pricing",
-        "Checkout Started",
-        "Product Viewed",
-        "Paid",
-        "Signed Up",
-        "Demo Requested",
-      ];
-      const defaultFunnelSteps = ["Viewed Pricing", "Checkout Started", ""];
       const defaultAnalyticsDatePreset = "30d";
       const datePresetOptions = [
         { key: "today", label: "Today", shortLabel: "Today" },
@@ -2228,11 +2406,23 @@
           if (skip.has(key)) continue;
           params.set(key, valueForQuery(key, trimmed));
         }
+        if (mode === "funnels" && options.includeFunnelPage !== false) {
+          if (state.funnelStep && state.funnelCohort) {
+            params.set("step", state.funnelStep);
+            params.set("cohort", state.funnelCohort);
+          }
+          if (state.funnelOffset) params.set("session_offset", String(state.funnelOffset));
+          if (state.funnelAsOf) params.set("session_as_of", state.funnelAsOf);
+        }
         return params;
       }
 
       function valueForQuery(key, value) {
-        if (key === "date_from" || key === "date_to") return dateInputToIso(value);
+        if (key === "date_from" || key === "date_to") {
+          const bound = els.filters.elements.namedItem(key);
+          if (bound.dataset.exact && isoToDateInput(bound.dataset.exact) === value) return bound.dataset.exact;
+          return dateInputToIso(value);
+        }
         return value;
       }
 
@@ -2245,7 +2435,7 @@
       function skippedFields(mode) {
         const durationFields = ["min_duration_secs", "max_duration_secs", "min_events", "max_events"];
         const replayIdentityFields = ["distinct_id", "session_id"];
-        const analyticsFields = ["metric", "dimension", "granularity", "semantic_filters"];
+        const analyticsFields = ["metric", "dimension", "granularity", "semantic_filters", "property_key", "property_value", "breakdown_property", "compare_previous"];
         const byMode = {
           overview: [...durationFields, ...replayIdentityFields, "limit", "steps", "signal"],
           sessions: [...analyticsFields, "steps", "signal"],
@@ -2270,7 +2460,11 @@
         const input = els.filters.elements.namedItem(name);
         if (!input || !value) return;
         if (name === "metric") value = normalizeAnalyticsMetricRef(value);
-        input.value = input.type === "datetime-local" ? isoToDateInput(value) : value;
+        if (input.type === "datetime-local") {
+          setExactDateInput(input, value);
+        } else {
+          input.value = value;
+        }
       }
 
       function isoToDateInput(value) {
@@ -2284,8 +2478,16 @@
       }
 
       function setDateRange(from, to) {
-        els.dateFrom.value = from ? isoToDateInput(from) : "";
-        els.dateTo.value = to ? isoToDateInput(to) : "";
+        setExactDateInput(els.dateFrom, from);
+        setExactDateInput(els.dateTo, to);
+      }
+
+      function setExactDateInput(input, value) {
+        // Show minutes in the control, but retain the full instant from links
+        // and presets. Rounding "now" down would hide freshly captured events.
+        const date = value == null ? null : new Date(value);
+        input.dataset.exact = date && Number.isFinite(date.getTime()) ? date.toISOString() : "";
+        input.value = input.dataset.exact ? isoToDateInput(input.dataset.exact) : "";
       }
 
       function dateFromInput(value) {
@@ -2293,12 +2495,13 @@
         return Number.isFinite(date.getTime()) ? date : null;
       }
 
-      function applyDatePreset(preset) {
+      function applyDatePreset(preset, search = true) {
+        insightRelativePreset = preset;
         if (preset === "max") {
           setDateRange(null, null);
           setGranularityForDatePreset(preset);
           setDatePresetState("max");
-          requestSearchForCurrentMode();
+          if (search) requestSearchForCurrentMode();
           return;
         }
         const to = new Date();
@@ -2329,15 +2532,18 @@
         setDateRange(from, to);
         setGranularityForDatePreset(preset);
         setDatePresetState(preset);
-        requestSearchForCurrentMode();
+        if (search) requestSearchForCurrentMode();
       }
 
       function setDatePresetState(preset) {
+        let rangeLabel = "Custom range";
         for (const button of document.querySelectorAll("[data-date-preset]")) {
           const selected = button.dataset.datePreset === preset;
+          if (selected) rangeLabel = preset === "max" ? "All time" : button.textContent;
           button.classList.toggle("is-selected", selected);
           button.setAttribute("aria-pressed", selected ? "true" : "false");
         }
+        document.getElementById("replayRange").textContent = rangeLabel;
       }
 
       function setGranularityForDatePreset(preset) {
@@ -2364,6 +2570,7 @@
         setDateRange(from, to);
         setGranularityForDatePreset(defaultAnalyticsDatePreset);
         setDatePresetState(defaultAnalyticsDatePreset);
+        insightRelativePreset = defaultAnalyticsDatePreset;
       }
 
       function syncDatePresetFromInputs() {
@@ -2423,23 +2630,43 @@
         els.player.toggleAttribute("aria-busy", loading);
       }
 
+      async function fetchEventCatalog(search = "", signal) {
+        const params = new URLSearchParams({search, limit: "50"});
+        const body = await requestJson("/replay/api/event-catalog", params, {signal});
+        return body.events || [];
+      }
+
       function initModeControls() {
-        const selects = els.funnelStepControls.querySelectorAll("select");
-        for (const select of selects) {
-          select.innerHTML = "";
-          for (const optionValue of funnelEventOptions) {
-            const option = document.createElement("option");
-            option.value = optionValue;
-            option.textContent = optionValue || "None";
-            select.appendChild(option);
-          }
-          select.value = defaultFunnelSteps[Number(select.dataset.stepIndex)] || "";
-          select.addEventListener("change", () => {
-            updateStepsFromControls();
-            if (state.mode === "funnels") runSearch();
+        const suggestions = document.getElementById("replayEventNames");
+        let catalogRequest;
+        let catalogTimer;
+        function suggestEvents(input) {
+          catalogRequest?.abort();
+          window.clearTimeout(catalogTimer);
+          const controller = new AbortController();
+          catalogRequest = controller;
+          catalogTimer = window.setTimeout(async () => {
+            try {
+              const events = await fetchEventCatalog(input.value.trim(), controller.signal);
+              if (controller.signal.aborted) return;
+              suggestions.replaceChildren(...events.map(({name, count}) => new Option(name + " · " + count, name)));
+            } catch (error) {
+              if (!controller.signal.aborted) suggestions.replaceChildren();
+            }
+          }, 120);
+        }
+        for (const event of ["focusin", "input"]) {
+          els.funnelStepControls.addEventListener(event, ({target}) => {
+            if (target.tagName === "INPUT") suggestEvents(target);
           });
         }
-        updateStepsFromControls();
+        els.funnelStepControls.addEventListener("change", () => {
+          state.funnelStep = "";
+          state.funnelCohort = "";
+          updateStepsFromControls();
+          if (state.mode === "funnels") requestSearchForCurrentMode();
+        });
+        document.getElementById("addFunnelStep").addEventListener("click", () => appendFunnelStep("").focus());
 
         for (const button of els.signalChoices.querySelectorAll("[data-signal]")) {
           button.addEventListener("click", () => setSignal(button.dataset.signal || "", { search: true }));
@@ -2551,32 +2778,38 @@
       }
 
       function updateStepsFromControls() {
-        const steps = Array.from(els.funnelStepControls.querySelectorAll("select"))
-          .map((select) => select.value)
+        const steps = Array.from(els.funnelStepControls.querySelectorAll("input"))
+          .map((input) => input.value.trim())
           .filter(Boolean);
-        document.getElementById("steps").value = steps.join(",");
+        document.getElementById("steps").value = steps.length ? JSON.stringify(steps) : "";
       }
 
       function setFunnelSteps(value) {
-        const steps = String(value || "")
-          .split(",")
-          .map((step) => step.trim())
-          .filter(Boolean);
-        const selects = els.funnelStepControls.querySelectorAll("select");
-        for (const select of selects) {
-          const index = Number(select.dataset.stepIndex);
-          const value = steps[index] ?? defaultFunnelSteps[index] ?? "";
-          if (![...select.options].some((option) => option.value === value)) {
-            const option = document.createElement("option");
-            option.value = value;
-            option.textContent = value;
-            select.appendChild(option);
-          }
-          select.value = value;
-        }
+        let steps;
+        try { steps = JSON.parse(value); } catch { /* Legacy delimited URLs. */ }
+        if (!Array.isArray(steps)) steps = String(value || "").split(/[,>\n]/);
+        steps = steps.filter(step => typeof step === "string" && step.trim().length);
+        els.funnelStepControls.replaceChildren();
+        for (let i = 0; i < Math.max(2, steps.length); i++) appendFunnelStep(steps[i] || "");
         updateStepsFromControls();
       }
 
+      function appendFunnelStep(value) {
+        const number = els.funnelStepControls.childElementCount + 1;
+        const label = document.createElement("label");
+        label.className = "select-field";
+        const title = document.createElement("span");
+        title.className = "label";
+        title.textContent = "Step " + number;
+        const input = document.createElement("input");
+        input.value = value;
+        input.placeholder = "Search events";
+        input.setAttribute("aria-label", "Funnel step " + number);
+        input.setAttribute("list", "replayEventNames");
+        label.append(title, input);
+        els.funnelStepControls.append(label);
+        return input;
+      }
       function setSignal(value, options = {}) {
         const normalized = value || "";
         document.getElementById("signal").value = normalized;
@@ -2587,6 +2820,9 @@
       }
 
       function setMode(mode) {
+        state.replayListRequest?.abort();
+        state.replayDetailRequest?.abort();
+        els.app.classList.toggle("replay-mode", mode !== "overview");
         if (mode !== "overview") cancelAnalyticsRequests();
         state.mode = mode;
         state.section = mode === "overview" ? "analytics" : "replays";
@@ -2620,8 +2856,7 @@
         const analyticsSelected = state.mode === "overview";
         state.section = analyticsSelected ? "analytics" : "replays";
         els.app.classList.toggle("analytics-mode", analyticsSelected);
-        els.replaySection.setAttribute("aria-selected", analyticsSelected ? "false" : "true");
-        els.analyticsSection.setAttribute("aria-selected", analyticsSelected ? "true" : "false");
+        document.dispatchEvent(new CustomEvent("reviewer-view", { detail: analyticsSelected ? "analytics" : "replay" }));
         els.resultsPane.classList.toggle("is-hidden", analyticsSelected);
         for (const field of document.querySelectorAll("[data-section]")) {
           field.classList.toggle("is-hidden", field.dataset.section !== state.section);
@@ -2725,24 +2960,22 @@
       function sessionRow(session) {
         const row = document.createElement("button");
         row.type = "button";
-        row.className = "row-button";
+        row.className = "row-button recording-row";
         row.classList.toggle("is-selected", state.selectedSession?.session_id === session.session_id);
-        row.addEventListener("click", () => loadSession(session.session_id, 0));
+        row.addEventListener("click", () => loadSession(session.session_id));
 
         const title = document.createElement("div");
         title.className = "row-title";
-        title.textContent = session.session_id;
+        title.textContent = session.distinct_id;
 
-        const meta = document.createElement("div");
-        meta.className = "row-meta";
-        meta.append(
-          textNode(session.distinct_id),
-          textNode(`${session.event_count} events`),
-          textNode(formatDurationMs(session.duration_ms)),
-          textNode(session.first_url || "no url"),
-        );
-
-        row.append(title, meta);
+        const duration = textNode(formatOffset(session.duration_ms));
+        duration.className = "recording-duration";
+        const url = textNode(session.first_url || "Unknown page");
+        url.className = "recording-url";
+        url.title = url.textContent;
+        const date = textNode(formatTime(session.first_seen));
+        date.className = "recording-date";
+        row.append(title, duration, url, date);
         return row;
       }
 
@@ -2761,9 +2994,9 @@
         meta.className = "row-meta";
         meta.append(
           textNode(event.distinct_id),
-          textNode(event.session_id || "no session id"),
-          textNode(formatTime(event.created_at)),
+          textNode(formatTime(event.occurred_at || event.created_at)),
         );
+        if (!event.recording_available) meta.append(textNode("Unrecorded"));
         if (event.url) meta.append(textNode(event.url));
 
         row.append(title, meta);
@@ -2785,9 +3018,9 @@
         meta.className = "row-meta";
         meta.append(
           textNode(session.distinct_id),
-          textNode(session.session_id || "no session id"),
           textNode(`${session.completed_steps}/${session.step_count}`),
         );
+        if (!session.recording_available) meta.append(textNode("Unrecorded"));
         if (session.drop_off_step) meta.append(textNode(`next ${session.drop_off_step}`));
         if (session.url) meta.append(textNode(session.url));
 
@@ -2854,7 +3087,7 @@
 
       function replaceAnalyticsUrlFromForm() {
         const params = paramsFromForm({ mode: "overview" });
-        replaceUrl(analyticsPath, params);
+        replaceInsightUrl(params);
         return params;
       }
 
@@ -2885,9 +3118,14 @@
       async function requestJson(path, params, options = {}) {
         const query = params?.toString();
         const response = await fetch(query ? `${path}?${query}` : path, options);
-        const body = await response.json();
-        if (!response.ok) throw new Error(body.error || "Request failed.");
-        return body;
+        if (response.ok) return response.json();
+        const fallback = response.status === 401 || response.status === 403
+          ? "Sign in with project reviewer access, then retry."
+          : `Request failed (HTTP ${response.status}).`;
+        const body = await response.json().catch(() => ({}));
+        const error = new Error(typeof body.error === "string" ? body.error : fallback);
+        error.status = response.status;
+        throw error;
       }
 
       function cancelAnalyticsRequests() {
@@ -2909,6 +3147,8 @@
         state.analyticsAbortController = controller;
         const params = paramsFromForm({ mode: "overview" });
         const availablePanels = analyticsPanelsForCurrentQuery();
+        const panelStatus = els.player.querySelector(".insight-panel-status");
+        if (panelStatus) panelStatus.textContent = "";
         const panels = analyticsPanelsForRequest(options.panels, availablePanels);
         state.analyticsPendingPanels = new Set(panels);
         clearStatus();
@@ -2921,8 +3161,9 @@
           renderResults();
           renderCharts(state.charts);
           renderChartContext();
-          replaceUrl(analyticsPath, params);
+          replaceInsightUrl(params);
           let failures = 0;
+          let firstError;
           for (const panel of panels) {
             if (controller.signal.aborted || requestId !== state.analyticsRequestId) return;
             const panelParams = new URLSearchParams(params);
@@ -2936,6 +3177,11 @@
             } catch (error) {
               if (error?.name === "AbortError" || requestId !== state.analyticsRequestId) return;
               failures += 1;
+              firstError ||= error;
+              if (panel === "summary" && [401, 403, 503].includes(error.status)) {
+                failures = panels.length;
+                break;
+              }
             } finally {
               if (requestId === state.analyticsRequestId) {
                 state.analyticsPendingPanels.delete(panel);
@@ -2945,9 +3191,14 @@
             }
           }
           if (requestId !== state.analyticsRequestId) return;
-          if (failures === panels.length) throw new Error("Analytics panels failed to load.");
-          if (failures) setStatus(`${failures} analytics panels failed`);
-          else clearStatus();
+          if (failures === panels.length) {
+            renderInsightError(firstError);
+            return;
+          }
+          if (failures) {
+            const warning = els.player.querySelector(".insight-panel-status");
+            if (warning) warning.textContent = `${failures} panels unavailable · ${firstError.message}`;
+          } else clearStatus();
         } finally {
           if (requestId === state.analyticsRequestId) {
             setAnalyticsLoading(false);
@@ -2961,154 +3212,262 @@
         }
       }
 
-      async function loadSessions(options = {}) {
+      async function replayList(path, mode) {
+        state.replayListRequest?.abort();
+        const controller = new AbortController();
+        state.replayListRequest = controller;
         setStatus("loading");
-        const body = await requestJson("/replay/api/sessions", paramsFromForm({ mode: "sessions" }));
-        state.sessions = body.sessions || [];
-        if (!options.keepSelection) {
-          clearReplayInspectorContext();
+        try {
+          return await requestJson("/replay/api/" + path, paramsFromForm({mode}), {signal: controller.signal});
+        } catch (error) {
+          if (!controller.signal.aborted) throw error;
+          return null;
         }
+      }
+
+      async function loadSessions(options = {}) {
+        if (!options.keepSelection) clearReplayInspectorContext();
+        const body = await replayList("sessions", "sessions");
+        if (!body) return;
+        state.sessions = body.sessions || [];
         renderResults();
-        setStatus(`${state.sessions.length} sessions`, true);
+        if (options.keepSelection) return;
+        setStatus(body.scan_limited ? "Recent recordings" : `${state.sessions.length} sessions`, true);
         if (!state.sessions.length) {
-          showMessage("empty", "No sessions", "No matching replay chunks were found.");
           renderFacts(null);
+          showMessage("empty", "No recordings found", "Change the filters or check that recording is enabled.");
           renderActivity([]);
-        } else if (!options.silent) {
-          showMessage("empty", "Select a session", "Replay rows are ready.");
+        } else {
+          await loadSession(state.sessions[0].session_id);
         }
       }
 
       async function loadEvents() {
-        setStatus("loading");
-        const body = await requestJson("/replay/api/events", paramsFromForm({ mode: "events" }));
-        state.events = body.events || [];
         clearReplayInspectorContext();
+        const body = await replayList("events", "events");
+        if (!body) return;
+        state.events = body.events || [];
         renderResults();
         setStatus(`${state.events.length} events`, true);
-        renderEventContext();
+        showMessage("empty", "Events", state.events.length ? "Choose an event to inspect its session." : "No matching events.");
       }
 
       async function loadFunnels() {
-        setStatus("loading");
-        const body = await requestJson("/replay/api/funnels", paramsFromForm({ mode: "funnels" }));
-        state.funnels = body.sessions || [];
         clearReplayInspectorContext();
+        const filters = paramsFromForm({mode: "funnels", includeFunnelPage: false});
+        filters.delete("limit");
+        const key = filters.toString();
+        if (state.funnelFilterKey !== null && state.funnelFilterKey !== key) {
+          resetFunnelPage();
+          state.funnelStep = "";
+          state.funnelCohort = "";
+          replaceReplayUrlFromForm("funnels");
+        }
+        state.funnelFilterKey = key;
+        state.funnels = [];
+        document.getElementById("funnelCohorts").replaceChildren();
+        renderResults();
+        if (!document.getElementById("steps").value) {
+          state.replayListRequest?.abort();
+          clearStatus();
+          showMessage("empty", "Build a funnel", "Choose the events you want people to complete, in order.");
+          return;
+        }
+        const body = await replayList("funnels", "funnels");
+        if (!body) return;
+        state.funnelAsOf = body.population.as_of;
+        replaceReplayUrlFromForm("funnels");
+        state.funnels = body.sessions || [];
+        renderFunnelCohorts(body.step_counts, body.population);
         renderResults();
         setStatus(`${state.funnels.length} funnel sessions`, true);
-        renderFunnelContext(body);
+        showMessage("empty", "Funnel results", state.funnels.length ? "Choose a session to inspect the steps it reached." : "No sessions matched these steps.");
+      }
+
+      function resetFunnelPage() {
+        state.funnelOffset = 0;
+        state.funnelPreviousOffsets = [];
+        state.funnelAsOf = null;
+      }
+
+      function renderFunnelCohorts(counts, population) {
+        const controls = document.getElementById("funnelCohorts");
+        controls.replaceChildren();
+        const pageScoped = state.funnelOffset > 0 || !population.complete;
+        if (pageScoped) {
+          const scope = document.createElement("p");
+          scope.className = "funnel-population";
+          scope.textContent = `Counts for this page · ${population.examined_sessions} complete entrant sessions`;
+          controls.append(scope);
+        }
+        for (const count of counts) {
+          const row = document.createElement("div");
+          row.className = "funnel-cohort";
+          const label = document.createElement("strong");
+          label.textContent = count.event;
+          row.append(label);
+          for (const key of ["reached", "dropped"]) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "chip-button";
+            button.textContent = count[key] + " " + key;
+            button.setAttribute("aria-label", button.textContent + " at " + count.event);
+            const step = String(count.step);
+            const selected = state.funnelStep === step && state.funnelCohort === key;
+            button.setAttribute("aria-pressed", selected);
+            button.classList.toggle("is-selected", selected);
+            button.addEventListener("click", () => {
+              state.funnelStep = selected ? "" : step;
+              state.funnelCohort = selected ? "" : key;
+              requestSearchForCurrentMode();
+            });
+            row.append(button);
+          }
+          controls.append(row);
+        }
+        if (!pageScoped) return;
+        const nav = document.createElement("nav");
+        nav.className = "funnel-pages";
+        nav.setAttribute("aria-label", "Funnel result pages");
+        const previous = document.createElement("button");
+        previous.type = "button";
+        previous.className = "chip-button";
+        // Previous page sizes can vary with event volume. For a direct page
+        // link with no navigation history the only known prior offset is zero.
+        previous.textContent = state.funnelOffset && !state.funnelPreviousOffsets.length ? "First page" : "Previous page";
+        previous.disabled = !state.funnelOffset;
+        previous.addEventListener("click", () => {
+          state.funnelOffset = state.funnelPreviousOffsets.pop() ?? 0;
+          requestSearchForCurrentMode();
+        });
+        const next = document.createElement("button");
+        next.type = "button";
+        next.className = "chip-button";
+        next.textContent = "Next page";
+        next.disabled = population.next_offset == null;
+        next.addEventListener("click", () => {
+          state.funnelPreviousOffsets.push(state.funnelOffset);
+          state.funnelOffset = population.next_offset;
+          requestSearchForCurrentMode();
+        });
+        nav.append(previous, next);
+        controls.append(nav);
       }
 
       async function loadFriction() {
-        setStatus("loading");
-        const body = await requestJson("/replay/api/friction", paramsFromForm({ mode: "friction" }));
-        state.friction = body.sessions || [];
         clearReplayInspectorContext();
+        const body = await replayList("friction", "friction");
+        if (!body) return;
+        state.friction = body.sessions || [];
         renderResults();
         setStatus(`${state.friction.length} flagged sessions`, true);
-        renderFrictionContext();
+        showMessage("empty", "Friction signals", state.friction.length ? "Choose a signal to watch the relevant moment." : "No sessions matched this signal.");
       }
 
       async function loadPerson() {
-        setStatus("loading");
-        const body = await requestJson("/replay/api/person", paramsFromForm({ mode: "person" }));
-        state.person = body;
         clearReplayInspectorContext();
-        renderResults();
-        setStatus(`${(body.timeline || []).length} journey items`, true);
-        renderPersonContext();
-      }
-
-      async function loadSession(sessionId, atMs = 0) {
-        setStatus("loading");
-        const params = paramsFromForm({ mode: "sessionLoad" });
-        params.delete("session_id");
-        if (Number.isFinite(atMs) && atMs > 0) params.set("at_ms", String(Math.round(atMs)));
-        const body = await requestJson(`/replay/api/sessions/${encodeURIComponent(sessionId)}`, params);
-        state.selectedSession = body.session;
-        state.sessionPayload = body;
-        renderResults();
-        renderFacts(body.session);
-        renderActivity(body.activity || []);
-        renderPlayer(body.events || [], body.replay_anchor_ms || atMs || 0);
-        writeDeepLink(body.session.session_id, body.replay_anchor_ms || atMs || 0);
-        setStatus("ready", true);
-      }
-
-      async function selectEvent(event) {
-        state.selectedEvent = event;
-        setField("distinct_id", event.distinct_id);
-        setField("session_id", event.session_id);
-        renderResults();
-        renderEventContext();
-        await loadSessions({ silent: true, keepSelection: true });
-        const match = state.sessions.find((session) => session.session_id === event.session_id) || state.sessions[0];
-        if (!match) {
-          showMessage("empty", "No recording", "No replay session matched this event.");
+        if (!document.getElementById("distinctId").value.trim()) {
+          document.getElementById("advancedReplayFilters").open = true;
+          state.person = null;
+          renderResults();
+          clearStatus();
+          showMessage("empty", "Find a person", "Enter their distinct ID in Filters and choose Search.");
           return;
         }
-        await loadSession(match.session_id, anchorForEvent(event, match));
-      }
-
-      async function selectFunnel(session) {
-        state.selectedFunnel = session;
-        state.selectedEvent = null;
+        const body = await replayList("person", "person");
+        if (!body) return;
+        state.person = body;
         renderResults();
-        renderFunnelContext({ sessions: [session], steps: session.steps?.map((step) => step.event) || [] });
-        await openReplayForAnalytics(
-          session.session_id,
-          session.distinct_id,
-          session.steps?.at(-1)?.created_at,
-        );
+        setStatus(`${(body.timeline || []).length} journey items`, true);
+        showMessage("empty", "Person journey", body.timeline?.length ? "Choose an event or recording." : "No matching activity.");
       }
 
-      async function selectFriction(item) {
+      async function loadSession(sessionId, atMs = 0, eventAt = null) {
+        state.replayDetailRequest?.abort();
+        const controller = new AbortController();
+        state.replayDetailRequest = controller;
+        state.sessionPayload = null;
+        state.selectedSession = null;
+        renderFacts(null);
+        if (!sessionId) {
+          showMessage("empty", "No recording", "This event has no recording ID.");
+          clearStatus();
+          return;
+        }
+        setStatus("loading");
+        showMessage("empty", "Loading recording", "");
+        writeDeepLink(sessionId, atMs, eventAt);
+        const params = new URLSearchParams();
+        if (eventAt) params.set("event_at", eventAt);
+        else if (atMs > 0 && Number.isFinite(atMs)) params.set("at_ms", String(Math.round(atMs)));
+        // Recordings can cross the dates and identities used to discover them.
+        // Load all chunks of this session in the server-bound project.
+        try {
+          const response = await fetch(`/replay/api/sessions/${encodeURIComponent(sessionId)}?${params}`, {signal: controller.signal});
+          if (response.status === 404) {
+            showMessage("empty", "No recording", "No recording was captured for this session.");
+            if (!replayHasInspectorContext()) {
+              const events = await requestJson("/replay/api/events", new URLSearchParams({session_id: sessionId}), {signal: controller.signal});
+              if (controller.signal.aborted) return;
+              state.sessionPayload = {events: [], product_events: events.events || []};
+              renderActivity([]);
+              syncInspectorVisibility();
+            }
+            clearStatus();
+            return;
+          }
+          const body = await response.json();
+          if (!response.ok) throw new Error(body.error || "Unable to load this recording.");
+          if (controller.signal.aborted) return;
+          state.selectedSession = body.session;
+          state.sessionPayload = body;
+          renderResults();
+          renderFacts(body.session);
+          renderActivity(body.activity || []);
+          if (body.availability && body.availability !== "playable") {
+            showMessage("empty", body.availability === "incomplete" ? "Incomplete recording" : "No recording",
+              body.availability === "incomplete" ? "The recording is missing a full snapshot." : "No recording was captured for this session.");
+            clearStatus();
+            return;
+          }
+          const offset = body.replay_anchor_ms ?? atMs;
+          renderPlayer(body.events || [], offset);
+          writeDeepLink(sessionId, offset);
+          setStatus("ready", true);
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          setStatus("error");
+          showMessage("error", "Recording unavailable", error.message);
+        }
+      }
+
+      function selectEvent(event) {
+        state.selectedEvent = event;
+        renderResults();
+        renderEventContext();
+        return loadSession(event.session_id, 0, event.occurred_at || event.created_at);
+      }
+
+      function selectFunnel(session) {
+        state.selectedFunnel = session;
+        renderResults();
+        renderFunnelContext();
+        const lastStep = session.steps?.at(-1);
+        return loadSession(session.session_id, 0, lastStep?.occurred_at || lastStep?.created_at);
+      }
+
+      function selectFriction(item) {
         state.selectedFriction = item;
         renderResults();
         renderFrictionContext(item);
-        const signal = item.signals[0];
-        setField("distinct_id", item.session.distinct_id);
-        setField("session_id", item.session.session_id);
-        await loadSession(item.session.session_id, signal?.replay_anchor_ms || 0);
+        return loadSession(item.session.session_id, item.signals[0]?.replay_anchor_ms || 0);
       }
 
-      async function selectPersonItem(item) {
+      function selectPersonItem(item) {
         state.selectedPersonItem = item;
         renderResults();
         renderPersonContext(item);
-        if (item.kind === "session" && item.session_id) {
-          setField("session_id", item.session_id);
-          await loadSession(item.session_id, 0);
-          return;
-        }
-        await openReplayForAnalytics(item.session_id, null, item.timestamp);
-      }
-
-      async function openReplayForAnalytics(sessionId, distinctId, createdAt) {
-        if (!sessionId) {
-          showMessage("empty", "No recording", "This item does not have a replay session id.");
-          return;
-        }
-        if (distinctId) setField("distinct_id", distinctId);
-        setField("session_id", sessionId);
-        await loadSessions({ silent: true, keepSelection: true });
-        const match = state.sessions.find((session) => session.session_id === sessionId) || state.sessions[0];
-        if (!match) {
-          showMessage("empty", "No recording", "No replay session matched this item.");
-          return;
-        }
-        await loadSession(match.session_id, anchorForTimestamp(createdAt, match));
-      }
-
-      function anchorForEvent(event, session) {
-        return anchorForTimestamp(event.created_at, session);
-      }
-
-      function anchorForTimestamp(value, session) {
-        const eventAt = new Date(value).getTime();
-        const sessionStart = new Date(session.first_seen).getTime();
-        if (!Number.isFinite(eventAt) || !Number.isFinite(sessionStart)) return 0;
-        return Math.max(0, eventAt - sessionStart);
+        return loadSession(item.session_id, 0, item.kind === "session" ? null : item.timestamp);
       }
 
       function analyticsShellFromForm() {
@@ -3158,7 +3517,9 @@
         const focus = analyticsFocusFromCurrentForm();
         const model = analyticsMetricModels[focus.metric] || "events";
         const supportedPanels = analyticsLeaderboardDimensions[model] || {};
-        return analyticsPanelOrder.filter((panel) => {
+        const order = insightField("breakdown_property") ? ["summary", "series", "focus_breakdown", ...analyticsPanelOrder.slice(2)] : analyticsPanelOrder;
+        return order.filter((panel) => {
+          if (panel === "focus_breakdown") return true;
           if (["summary", "series"].includes(panel)) return true;
           if (!supportedPanels[panel]) return false;
           return true;
@@ -3207,18 +3568,27 @@
         state.playerWidth = 0;
         state.playerHeight = 0;
         els.player.style.minHeight = "";
-        els.player.innerHTML = "";
         renderAnalyticsFacts(charts);
-        els.activeTitle.textContent = "Product analytics";
+        els.activeTitle.textContent = openedInsight?.name || "Product analytics";
         els.activeSubtitle.textContent = analyticsQuerySubtitle(charts?.focus || analyticsFocusFromCurrentForm());
 
-        const wrap = document.createElement("div");
-        wrap.className = "chart-overview";
-        wrap.append(renderAnalyticsToolbar());
-        wrap.append(renderMetricGrid(charts?.summary || []));
-        wrap.append(renderSeriesPanel(charts));
-        wrap.append(renderBreakdownGrid(charts?.breakdowns || []));
-        els.player.appendChild(wrap);
+        let wrap = els.player.querySelector(".chart-overview");
+        if (!wrap) {
+          wrap = document.createElement("div");
+          wrap.className = "chart-overview";
+          els.player.replaceChildren(wrap);
+        }
+        const signature = paramsFromForm({ mode: "overview" }).toString();
+        wrap.setAttribute("aria-busy", String(state.analyticsPendingPanels.size > 0));
+        if (!wrap.firstChild || wrap.dataset.query !== signature) {
+          wrap.replaceChildren(renderAnalyticsToolbar());
+          wrap.dataset.query = signature;
+        }
+        const content = [renderMetricGrid(charts?.summary || []), renderSeriesPanel(charts), renderBreakdownGrid(charts?.breakdowns || [])];
+        for (let i = 0; i < content.length; i++) {
+          if (wrap.children[i + 1]) wrap.children[i + 1].replaceWith(content[i]);
+          else wrap.append(content[i]);
+        }
       }
 
       function renderAnalyticsToolbar() {
@@ -3228,11 +3598,22 @@
 
         const left = document.createElement("div");
         left.className = "analytics-control-left";
-        left.append(renderAnalyticsFilterMenu(), renderAnalyticsActiveFilters());
+        const edit = insightButton(insightQueryLabel(), showInsightEditor);
+        edit.prepend(insightIcon("events"));
+        left.append(edit, renderAnalyticsFilterMenu(), renderAnalyticsActiveFilters());
 
         const right = document.createElement("div");
         right.className = "analytics-control-right";
-        right.append(renderAnalyticsDateMenu());
+        const status = document.createElement("output");
+        status.className = "insight-panel-status";
+        status.setAttribute("role", "status");
+        left.append(status);
+        const saved = insightButton("Saved insights", showSavedInsights);
+        saved.prepend(insightIcon("folder"));
+        const save = insightButton("Save insight", showSaveInsight);
+        save.prepend(insightIcon("save"));
+        save.classList.add("insight-save");
+        right.append(renderAnalyticsDateMenu(), saved, save);
         bar.append(left, right);
         return bar;
       }
@@ -3245,29 +3626,16 @@
         trigger.className = "analytics-filter-trigger";
         trigger.setAttribute("aria-label", "Filters");
         trigger.innerHTML = `
-          <span class="sr-only">Filters</span>
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 5h18" />
             <path d="M6 12h12" />
             <path d="M10 19h4" />
           </svg>
+          <span>Filters</span>
         `;
 
         const popover = document.createElement("div");
         popover.className = "analytics-filter-popover";
-
-        const metricLabel = document.createElement("label");
-        metricLabel.innerHTML = '<span class="label">Metric</span>';
-        const metricSelect = els.metric.cloneNode(true);
-        metricSelect.removeAttribute("id");
-        metricSelect.removeAttribute("name");
-        metricSelect.value = els.metric.value;
-        metricSelect.addEventListener("change", () => {
-          els.metric.value = metricSelect.value;
-          syncAnalyticsDimensions();
-          requestAnalyticsSearch({ panels: analyticsPanelsForCurrentQuery() });
-        });
-        metricLabel.appendChild(metricSelect);
 
         const urlLabel = document.createElement("label");
         urlLabel.innerHTML = '<span class="label">URL contains</span>';
@@ -3278,16 +3646,7 @@
         bindAnalyticsTextFilter(urlInput, els.url);
         urlLabel.appendChild(urlInput);
 
-        const eventLabel = document.createElement("label");
-        eventLabel.innerHTML = '<span class="label">Event name</span>';
-        const eventInput = document.createElement("input");
-        eventInput.type = "text";
-        eventInput.value = els.eventName.value;
-        eventInput.placeholder = "Product Viewed";
-        bindAnalyticsTextFilter(eventInput, els.eventName);
-        eventLabel.appendChild(eventInput);
-
-        popover.append(metricLabel, urlLabel, eventLabel);
+        popover.append(urlLabel, insightButton("Connection status", showInsightReadiness));
         menu.append(trigger, popover);
         return menu;
       }
@@ -3316,7 +3675,7 @@
         trigger.setAttribute("aria-label", "Date range");
         const triggerLabel = document.createElement("span");
         triggerLabel.textContent = analyticsDateRangeText();
-        trigger.appendChild(triggerLabel);
+        trigger.append(insightIcon("calendar"), triggerLabel);
         trigger.insertAdjacentHTML(
           "beforeend",
           '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg>',
@@ -3384,6 +3743,9 @@
         apply.type = "button";
         apply.textContent = "Apply range";
         apply.addEventListener("click", () => {
+          insightRelativePreset = "";
+          delete els.dateFrom.dataset.exact;
+          delete els.dateTo.dataset.exact;
           els.dateFrom.value = fromInput.value;
           els.dateTo.value = toInput.value;
           syncDatePresetFromInputs();
@@ -3402,6 +3764,18 @@
         const wrap = document.createElement("div");
         wrap.className = "analytics-active-filters";
         const active = [];
+        for (const [key, label] of [
+          ["property_key", `${insightField("property_key")} = ${insightField("property_value")}`],
+          ["breakdown_property", `By ${insightField("breakdown_property")}`],
+          ["compare_previous", "Previous period"],
+        ]) {
+          if (!insightField(key)) continue;
+          active.push({ label, remove: () => {
+            els.filters.elements.namedItem(key).value = "";
+            if (key === "property_key") els.filters.elements.namedItem("property_value").value = "";
+            requestAnalyticsSearch();
+          }});
+        }
         if (els.url.value.trim()) {
           active.push({
             label: `URL: ${els.url.value.trim()}`,
@@ -3484,7 +3858,10 @@
           const card = document.createElement("div");
           card.className = "metric-card";
           card.dataset.metric = metric.semantic_ref;
-          const selectable = Boolean(analyticsMetricModels[metric.semantic_ref]);
+          const propertyBreakdown = insightField("breakdown_property");
+          const cannotBreakDown = propertyBreakdown && analyticsMetricModels[metric.semantic_ref] === "sessions";
+          const selectable = Boolean(analyticsMetricModels[metric.semantic_ref]) && !cannotBreakDown;
+          if (cannotBreakDown) card.title = `Clear the ${propertyBreakdown} event breakdown to select this metric.`;
           card.classList.toggle("is-selectable", selectable);
           card.classList.toggle("is-selected", metric.semantic_ref === chartsFocusMetric());
           if (selectable) {
@@ -3502,9 +3879,13 @@
           label.textContent = metric.label;
           const value = document.createElement("strong");
           value.textContent = metric.display_value;
-          const ref = document.createElement("code");
-          ref.textContent = metric.semantic_ref;
-          card.append(label, value, ref);
+          card.append(label, value);
+          if (metric.previous_value != null) {
+            const prior = document.createElement("small");
+            prior.className = "insight-previous";
+            prior.textContent = `Previous: ${insightMeasure(metric.previous_value, metric.semantic_ref)}`;
+            card.append(prior);
+          }
           grid.appendChild(card);
         }
         return grid;
@@ -3544,10 +3925,21 @@
 
         const head = document.createElement("div");
         head.className = "chart-panel-head";
-        const label = document.createElement("span");
+        const label = document.createElement("h2");
         label.className = "label";
-        label.textContent = `${grainLabel(charts?.focus?.granularity)} trend`;
-        head.append(label, renderLegend(config));
+        label.textContent = `${config[0].label} over time`;
+        const explore = insightButton("Explore people and sessions", () => showInsightContributors());
+        explore.classList.add("explore-trend");
+        explore.title = "Explore people and sessions";
+        explore.prepend(insightIcon("people"));
+        head.append(label, explore);
+        const legend = renderLegend(config);
+        if (series.length && [series[0], series.at(-1)].some(point => insightPartialBucket(point.bucket, charts.focus.granularity))) {
+          const note = document.createElement("span");
+          note.className = "chart-note";
+          note.textContent = "Open circles mark partial periods";
+          legend.append(note);
+        }
 
         const canvas = document.createElement("div");
         canvas.className = "chart-canvas";
@@ -3556,7 +3948,7 @@
           if (canvas.isConnected) renderSeriesIntoCanvas(canvas, series, config, charts?.focus);
         });
 
-        panel.append(head, canvas);
+        panel.append(head, canvas, legend);
         return panel;
       }
 
@@ -3573,14 +3965,14 @@
           const breakdown = breakdownsByPanel.get(panel);
           if (breakdown) {
             rendered.add(breakdown);
-            grid.appendChild(renderBreakdownPanel(breakdown));
+            if (breakdown.rows.length || panel === "focus_breakdown") grid.appendChild(renderBreakdownPanel(breakdown));
           } else if (state.analyticsPendingPanels.has(panel)) {
             grid.appendChild(renderLoadingBreakdownPanel(panel));
           }
         }
         for (const breakdown of breakdowns) {
           const panel = breakdown.panel_key || breakdownPanelKey(breakdown);
-          if (!rendered.has(breakdown) && visiblePanels.has(panel)) grid.appendChild(renderBreakdownPanel(breakdown));
+          if (!rendered.has(breakdown) && visiblePanels.has(panel) && breakdown.rows.length) grid.appendChild(renderBreakdownPanel(breakdown));
         }
         return grid;
       }
@@ -3591,15 +3983,11 @@
 
         const head = document.createElement("div");
         head.className = "chart-panel-head";
-        const title = document.createElement("span");
+        const title = document.createElement("h2");
         title.className = "label";
         title.textContent = breakdown.title;
-        const meta = document.createElement("span");
-        meta.className = "chart-meta";
-        const code = document.createElement("code");
-        code.textContent = `${breakdown.model}.${breakdown.dimension}`;
-        meta.appendChild(code);
-        head.append(title, meta);
+        title.title = `${breakdown.model}.${breakdown.dimension}`;
+        head.appendChild(title);
 
         const list = document.createElement("div");
         list.className = "breakdown-list";
@@ -3609,6 +3997,16 @@
           empty.innerHTML = "<strong>No rows</strong><span>No grouped values matched.</span>";
           list.appendChild(empty);
         } else {
+          const columns = document.createElement("div");
+          columns.className = "breakdown-columns";
+          const property = breakdown.dimension.startsWith("property:");
+          columns.classList.toggle("has-actions", !property);
+          const dimension = document.createElement("span");
+          dimension.textContent = property ? breakdown.dimension.slice(9) : analyticsDimensionLabel(`${breakdown.model}.${breakdown.dimension}`);
+          const measure = document.createElement("span");
+          measure.textContent = analyticsMetricLabel(breakdown.metric);
+          columns.append(dimension, measure);
+          list.append(columns);
           for (const row of breakdown.rows) {
             list.appendChild(renderBreakdownRow(row, breakdown));
           }
@@ -3667,15 +4065,29 @@
         }
         wrap.style.setProperty("--bar-width", `${Math.round(Math.max(0, Math.min(100, row.percent || 0)))}%`);
         wrap.classList.toggle("is-selected", !isOther && isSemanticFilterSelected(dimensionRef, row.label));
-        if (!isOther) wrap.addEventListener("click", () => toggleSemanticFilter(dimensionRef, row.label));
+        if (!isOther) wrap.addEventListener("click", () => {
+          if (breakdown.dimension.startsWith("property:")) {
+            showInsightContributors({breakdown, row});
+          } else {
+            toggleSemanticFilter(dimensionRef, row.label);
+          }
+        });
         const label = document.createElement("span");
         label.className = "breakdown-label";
         label.textContent = row.label;
         const value = document.createElement("span");
         value.className = "breakdown-value";
-        value.textContent = formatNumber(row.value);
+        value.textContent = insightMeasure(row.value, breakdown.metric);
         wrap.append(label, value);
-        return wrap;
+        if (isOther || breakdown.dimension.startsWith("property:")) return wrap;
+        const actions = document.createElement("div");
+        actions.className = "insight-breakdown-actions";
+        const people = insightButton("Explore", () => showInsightContributors({breakdown, row}));
+        people.setAttribute("aria-label", `Explore contributors for ${row.label}`);
+        people.title = people.getAttribute("aria-label");
+        people.replaceChildren(insightIcon("open"));
+        actions.append(wrap, people);
+        return actions;
       }
 
       function renderLegend(config) {
@@ -3703,8 +4115,8 @@
         const width = Math.floor((rect.width || canvas.clientWidth || 960) - paddingX);
         const height = Math.floor((rect.height || canvas.clientHeight || 260) - paddingY);
         return {
-          width: Math.max(420, width),
-          height: Math.max(220, height),
+          width: Math.max(200, width),
+          height: Math.max(160, height),
         };
       }
 
@@ -3714,60 +4126,95 @@
       }
 
       function renderSeriesSvg(series, config, focus, width = 960, height = 260) {
-        const svgWidth = Math.max(420, Math.round(width));
-        const svgHeight = Math.max(220, Math.round(height));
+        const svgWidth = Math.max(200, Math.round(width));
+        const svgHeight = Math.max(160, Math.round(height));
         const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
         svg.classList.add("chart-svg");
         svg.setAttribute("viewBox", `0 0 ${svgWidth} ${svgHeight}`);
-        svg.setAttribute("role", "img");
+        svg.setAttribute("role", "group");
         svg.setAttribute("aria-label", `${grainLabel(focus?.granularity)} product analytics trend`);
         svg.style.height = `${svgHeight}px`;
 
-        const maxValue = Math.max(
+        const observedMax = Math.max(
           1,
           ...series.flatMap((point) => config.map((item) => Number(point[item.key] || 0))),
         );
+        const magnitude = 10 ** Math.floor(Math.log10(observedMax / 4));
+        const tickStep = Math.max(focus?.metric === "sessions.average_session_seconds" ? 0 : 1,
+          magnitude * [1, 2, 5, 10].find(step => step * magnitude >= observedMax / 4));
+        const maxTick = Math.ceil(observedMax / tickStep);
+        const maxValue = tickStep * maxTick;
+        const axisTitle = value => insightMeasure(value, focus?.metric);
+        const left = Math.max(38, axisTitle(maxValue).length * 7 + 12);
         const chart = {
-          left: 42,
-          top: 18,
-          right: 14,
+          left,
+          top: 12,
+          right: 12,
           bottom: 34,
-          width: Math.max(1, svgWidth - 56),
-          height: Math.max(1, svgHeight - 52),
+          width: Math.max(1, svgWidth - left - 12),
+          height: Math.max(1, svgHeight - 46),
         };
-
-        appendSvgLine(svg, chart.left, chart.top + chart.height, chart.left + chart.width, chart.top + chart.height, "#dbe1e7");
-        appendSvgLine(svg, chart.left, chart.top, chart.left, chart.top + chart.height, "#dbe1e7");
+        const yAt = value => chart.top + chart.height - Number(value) / maxValue * chart.height;
 
         if (!series.length) {
           if (!state.analyticsPendingPanels.has("series")) {
-            appendSvgText(svg, svgWidth / 2, svgHeight / 2, "No trend data", "middle", "#5c6670");
+            appendSvgText(svg, svgWidth / 2, svgHeight / 2, "No trend data", "middle", "var(--muted)");
           }
           return svg;
         }
 
+        const xs = series.map(point => insightBucketDate(point.bucket).getTime());
+        const span = xs.at(-1) - xs[0];
+        const xAt = index => chart.left + chart.width * (span ? (xs[index] - xs[0]) / span : 0.5);
+        for (let tick = 0; tick <= maxTick; tick++) {
+          const value = tick * tickStep;
+          const y = yAt(value);
+          appendSvgLine(svg, chart.left, y, chart.left + chart.width, y, "var(--line)");
+          appendSvgText(svg, chart.left - 8, y + 4, axisTitle(value), "end", "var(--muted)");
+        }
         for (const item of config) {
+          let connected = false;
           const path = series
             .map((point, index) => {
-              const x = chart.left + (series.length === 1 ? chart.width / 2 : (index / (series.length - 1)) * chart.width);
-              const y = chart.top + chart.height - (Number(point[item.key] || 0) / maxValue) * chart.height;
-              return `${index === 0 ? "M" : "L"}${x.toFixed(1)} ${y.toFixed(1)}`;
+              if (point[item.key] == null) { connected = false; return ""; }
+              const command = connected ? "L" : "M";
+              connected = true;
+              return `${command}${xAt(index).toFixed(1)} ${yAt(point[item.key]).toFixed(1)}`;
             })
             .join(" ");
           const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
+          if (item.key === "focused_value" && series.length > 1 && series.every(point => point[item.key] != null)) {
+            const defs = document.createElementNS(svg.namespaceURI, "defs");
+            defs.innerHTML = '<linearGradient id="trend-fill" x1="0" x2="0" y1="0" y2="1"><stop stop-color="var(--series)" stop-opacity=".13"/><stop offset="100%" stop-color="var(--series)" stop-opacity=".015"/></linearGradient>';
+            const area = document.createElementNS(svg.namespaceURI, "path");
+            area.setAttribute("d", `${path} L${xAt(series.length - 1)} ${yAt(0)} L${xAt(0)} ${yAt(0)} Z`);
+            area.setAttribute("fill", "url(#trend-fill)");
+            svg.append(defs, area);
+          }
           line.setAttribute("d", path);
           line.setAttribute("fill", "none");
           line.setAttribute("stroke", item.color);
-          line.setAttribute("stroke-width", "3");
+          line.setAttribute("stroke-width", item.key === "previous_value" ? "1.7" : "2.4");
           line.setAttribute("stroke-linecap", "round");
           line.setAttribute("stroke-linejoin", "round");
+          if (item.key === "previous_value") line.setAttribute("stroke-dasharray", "5 4");
           svg.appendChild(line);
         }
+        appendInsightPoints(svg, series, focus, xAt, yAt);
 
-        appendSvgText(svg, chart.left, svgHeight - 14, series[0].bucket, "start", "#5c6670");
-        appendSvgText(svg, chart.left + chart.width, svgHeight - 14, series.at(-1).bucket, "end", "#5c6670");
-        appendSvgText(svg, chart.left - 8, chart.top + 4, formatNumber(maxValue), "end", "#5c6670");
-        appendSvgText(svg, chart.left - 8, chart.top + chart.height + 4, "0", "end", "#5c6670");
+        const hourly = focus?.granularity === "hour";
+        const dateFormat = new Intl.DateTimeFormat(undefined, {timeZone: "UTC", month: "short", day: hourly && span < 86400000 ? undefined : "numeric", ...(hourly && { hour: "numeric" })});
+        let lastX = -Infinity;
+        series.forEach((point, index) => {
+          const x = xAt(index);
+          const first = index === 0;
+          const last = index === series.length - 1;
+          const spacing = hourly ? 96 : 76;
+          if (!first && !last && (x - lastX < spacing || xAt(series.length - 1) - x < spacing)) return;
+          const align = first && !last ? "start" : last && !first ? "end" : "middle";
+          appendSvgText(svg, x, svgHeight - 12, dateFormat.format(insightBucketDate(point.bucket)), align, "var(--muted)");
+          lastX = x;
+        });
         return svg;
       }
 
@@ -3789,7 +4236,6 @@
         label.setAttribute("text-anchor", anchor);
         label.setAttribute("fill", color);
         label.setAttribute("font-size", "11");
-        label.setAttribute("font-family", "SFMono-Regular, ui-monospace, monospace");
         label.textContent = text;
         svg.appendChild(label);
       }
@@ -3801,14 +4247,13 @@
             key: "focused_value",
             ref: focusMetric,
             label: charts?.focus?.metric_label || "Selected",
-            color: "#087a55",
+            color: "var(--series)",
           },
-          { key: "event_count", ref: "events.capture_events", label: "Events", color: "#5c6670" },
-          { key: "pageviews", ref: "pageviews.pageviews", label: "Pageviews", color: "#2d5f9a" },
-          { key: "session_count", ref: "events.unique_sessions", label: "Sessions", color: "#9a6b16" },
-          { key: "recordings", ref: "events.snapshot_events", label: "Recordings", color: "#9d332b" },
         ];
-        return config.filter((item, index) => index === 0 || item.ref !== focusMetric);
+        if (charts?.series?.some(point => point.previous_value != null)) {
+          config.push({ key: "previous_value", label: "Previous period", color: "var(--series-prior)" });
+        }
+        return config;
       }
 
       function grainLabel(granularity) {
@@ -3889,12 +4334,16 @@
       }
 
       function renderFacts(session) {
-        els.inspectorTitle.textContent = "Session context";
+        els.inspectorTitle.textContent = "Inspector";
         setFactLabels("User", "First seen", "Duration", "Events", "Chunks", "First URL");
-        els.activeTitle.textContent = session?.session_id || "No session selected";
+        const evidence = state.selectedFunnel || state.selectedEvent || state.selectedPersonItem;
+        els.activeTitle.textContent = session?.distinct_id || evidence?.distinct_id || "Recordings";
         els.activeSubtitle.textContent = session
-          ? `${session.distinct_id} · ${formatDurationMs(session.duration_ms)} · ${session.event_count} rrweb events`
-          : "Search replay sessions or choose an event.";
+          ? [formatTime(session.first_seen), formatDurationMs(session.duration_ms)].join(" · ")
+          : evidence?.current_step || evidence?.event || evidence?.title || "";
+        document.getElementById("replayAvatar").textContent = (session?.distinct_id || evidence?.distinct_id || "").slice(0, 1).toUpperCase();
+        document.getElementById("replayAddress").hidden = !session?.first_url;
+        document.getElementById("replayLocation").textContent = session?.first_url || "";
         els.detailDistinct.textContent = session?.distinct_id || "-";
         els.detailSecondary.textContent = session ? formatTime(session.first_seen) : "-";
         els.detailDuration.textContent = session ? formatDurationMs(session.duration_ms) : "-";
@@ -3918,45 +4367,40 @@
       }
 
       function renderActivity(activity) {
-        els.timelineLabel.textContent = state.selectedEvent
-          ? "Activity near event"
-          : state.selectedFunnel
-            ? "Funnel replay activity"
-            : state.selectedFriction
-              ? "Friction replay activity"
-              : "Activity timeline";
-        els.activity.innerHTML = "";
-        els.activityCount.textContent = String(activity.length);
-        if (!activity.length) {
-          const empty = document.createElement("div");
-          empty.className = "empty";
-          empty.innerHTML = "<strong>No activity</strong><span>Select a replay with decoded rrweb events.</span>";
-          els.activity.appendChild(empty);
-          setDebugPayload();
+        const events = state.sessionPayload?.product_events || [];
+        const canSeek = state.sessionPayload?.availability !== "incomplete" && state.sessionPayload?.events?.length > 0;
+        els.timelineLabel.textContent = "Activity timeline";
+        els.activity.replaceChildren();
+        els.activityCount.textContent = String(events.length || activity.length);
+        if (!events.length && !activity.length) {
+          renderTimelineEmpty("No activity", "No events were captured in this recording.");
           return;
         }
-
-        for (const item of activity) {
-          const row = document.createElement("button");
-          row.type = "button";
-          row.className = "timeline-row";
-          row.addEventListener("click", () => {
-            if (state.sessionPayload?.events) renderPlayer(state.sessionPayload.events, item.replay_anchor_ms);
-          });
-
-          const time = document.createElement("span");
-          time.className = "timeline-time";
-          time.textContent = formatOffset(item.offset_ms);
-
-          const main = document.createElement("span");
-          main.className = "timeline-main";
-          const strong = document.createElement("strong");
-          strong.textContent = item.label;
-          const detail = document.createElement("span");
-          detail.textContent = item.url || item.detail || item.kind;
-          main.append(strong, detail);
-          row.append(time, main);
-          els.activity.appendChild(row);
+        for (const event of events) {
+          const label = event.event === "$exception"
+            ? event.properties?.find((property) => property.key === "$exception_message")?.value || "Exception"
+            : event.event;
+          if (canSeek) {
+            const row = appendTimelineRow(formatOffset(event.replay_anchor_ms), label, event.url || "",
+              () => seekPlayer(event.replay_anchor_ms));
+            row.dataset.offset = event.replay_anchor_ms;
+          } else {
+            appendContextRow(formatTime(event.occurred_at || event.created_at), label, event.url || "");
+          }
+        }
+        if (activity.length) {
+          const details = document.createElement("details");
+          details.className = "recording-activity";
+          details.open = events.length === 0;
+          const summary = document.createElement("summary");
+          summary.textContent = `Recording activity (${activity.length})`;
+          details.append(summary);
+          for (const item of activity) {
+            const row = appendTimelineRow(formatOffset(item.offset_ms), item.label, item.url || item.detail || "",
+              () => seekPlayer(item.replay_anchor_ms), false, details);
+            row.disabled = !canSeek;
+          }
+          els.activity.append(details);
         }
         setDebugPayload();
       }
@@ -3977,7 +4421,7 @@
           row.addEventListener("click", () => selectEvent(candidate));
           const time = document.createElement("span");
           time.className = "timeline-time";
-          time.textContent = formatTime(candidate.created_at);
+          time.textContent = formatTime(candidate.occurred_at || candidate.created_at);
           const main = document.createElement("span");
           main.className = "timeline-main";
           const strong = document.createElement("strong");
@@ -4012,23 +4456,16 @@
         setDebugPayload();
       }
 
-      function renderFunnelContext(body = null) {
-        els.timelineLabel.textContent = "Funnel context";
-        els.activity.innerHTML = "";
-        const sessions = body?.sessions || state.funnels || [];
-        els.activityCount.textContent = String(sessions.length);
-        if (!sessions.length) {
-          renderTimelineEmpty("No funnel sessions", "Run a funnel query with ordered event names.");
-          return;
+      function renderFunnelContext() {
+        const session = state.selectedFunnel;
+        if (!session) return;
+        els.timelineLabel.textContent = "Funnel steps";
+        els.activity.replaceChildren();
+        els.activityCount.textContent = `${session.completed_steps}/${session.step_count}`;
+        for (const item of session.steps || []) {
+          appendContextRow(formatTime(item.occurred_at || item.created_at), item.event, item.url || "");
         }
-        for (const session of sessions.slice(0, 16)) {
-          appendTimelineRow(
-            `${session.completed_steps}/${session.step_count}`,
-            session.status,
-            session.drop_off_step ? `next ${session.drop_off_step}` : session.current_step || session.distinct_id,
-            () => selectFunnel(session),
-          );
-        }
+        if (session.drop_off_step) appendContextRow("Next step", session.drop_off_step, "Did not reach this step");
         setDebugPayload();
       }
 
@@ -4080,7 +4517,7 @@
         setDebugPayload();
       }
 
-      function appendTimelineRow(timeText, titleText, detailText, onClick, selected = false) {
+      function appendTimelineRow(timeText, titleText, detailText, onClick, selected = false, container = els.activity) {
         const row = document.createElement("button");
         row.type = "button";
         row.className = "timeline-row";
@@ -4097,7 +4534,8 @@
         detail.textContent = detailText;
         main.append(strong, detail);
         row.append(time, main);
-        els.activity.appendChild(row);
+        container.appendChild(row);
+        return row;
       }
 
       function appendContextRow(labelText, titleText, detailText) {
@@ -4160,11 +4598,59 @@
           },
         });
         fitReplayViewport();
-        seekPlayer(state.playerAnchorMs);
+        const player = state.player;
+        // Svelte mounts the rrweb controller after the replayer has initialized.
+        requestAnimationFrame(() => {
+          if (state.player !== player || !state.selectedSession) return;
+          const play = els.player.querySelector(".rr-controller__btns button:first-child");
+          const fullscreen = els.player.querySelector(".rr-controller__btns button:last-child");
+          const slider = els.player.querySelector(".rr-progress");
+          const duration = state.selectedSession.duration_ms;
+          const timelineRows = [...els.activity.querySelectorAll("[data-offset]")];
+          let currentEventIndex = -1;
+          function markCurrentEvent(offset) {
+            let index = currentEventIndex;
+            while (index >= 0 && Number(timelineRows[index].dataset.offset) > offset) index--;
+            while (index + 1 < timelineRows.length && Number(timelineRows[index + 1].dataset.offset) <= offset) index++;
+            if (index === currentEventIndex) return;
+            timelineRows[currentEventIndex]?.removeAttribute("aria-current");
+            timelineRows[index]?.setAttribute("aria-current", "time");
+            currentEventIndex = index;
+          }
+          markCurrentEvent(state.playerAnchorMs);
+          play.setAttribute("aria-label", "Play recording");
+          fullscreen.setAttribute("aria-label", "Toggle fullscreen");
+          slider.tabIndex = 0;
+          slider.setAttribute("role", "slider");
+          slider.setAttribute("aria-label", "Recording position");
+          slider.setAttribute("aria-valuemin", "0");
+          slider.setAttribute("aria-valuemax", duration);
+          slider.setAttribute("aria-valuenow", state.playerAnchorMs);
+          slider.addEventListener("keydown", (event) => {
+            const offsets = {ArrowLeft: state.playerAnchorMs - 5000, ArrowRight: state.playerAnchorMs + 5000, Home: 0, End: duration};
+            if (!Object.hasOwn(offsets, event.key)) return;
+            event.preventDefault();
+            seekPlayer(offsets[event.key]);
+          });
+          player.addEventListener("ui-update-current-time", ({payload}) => {
+            if (state.player !== player) return;
+            state.playerAnchorMs = Math.round(Math.max(0, Math.min(duration, payload)));
+            slider.setAttribute("aria-valuenow", state.playerAnchorMs);
+            slider.setAttribute("aria-valuetext", formatOffset(state.playerAnchorMs));
+            markCurrentEvent(state.playerAnchorMs);
+          });
+          player.addEventListener("ui-update-player-state", ({payload}) => {
+            if (state.player !== player || !state.selectedSession) return;
+            play.setAttribute("aria-label", payload === "playing" ? "Pause recording" : "Play recording");
+            if (payload === "paused") writeDeepLink(state.selectedSession.session_id, state.playerAnchorMs);
+          });
+          seekPlayer(anchorMs);
+        });
       }
 
       function destroyPlayer() {
         try {
+          state.player?.getReplayer()?.destroy();
           if (state.player?.$destroy) state.player.$destroy();
           else if (state.player?.destroy) state.player.destroy();
         } catch (_) {}
@@ -4177,11 +4663,9 @@
         const availableHeight = Math.floor(wrap?.clientHeight || els.player.clientHeight || 0);
         const aspectRatio = playerAspectRatio();
         const fullWidthHeight = Math.round(width / aspectRatio);
-        const constrainedHeight =
-          availableHeight > playerControllerHeight + 240
-            ? Math.min(fullWidthHeight, availableHeight - playerControllerHeight)
-            : fullWidthHeight;
-        const height = Math.max(240, constrainedHeight);
+        const height = window.matchMedia("(min-width:1181px)").matches && availableHeight
+          ? Math.max(160, availableHeight - playerControllerHeight)
+          : Math.max(160, fullWidthHeight);
         return { width, height };
       }
 
@@ -4213,7 +4697,12 @@
         if (!state.playerEvents.length || typeof rrwebPlayer === "undefined") return;
         const { width, height } = playerDimensions();
         if (width === state.playerWidth && height === state.playerHeight) return;
-        renderPlayer(state.playerEvents, state.playerAnchorMs);
+        if (!state.player) return;
+        state.playerWidth = width;
+        state.playerHeight = height;
+        state.player.$set({width, height});
+        els.player.style.minHeight = `${height + playerControllerHeight}px`;
+        fitReplayViewport();
       }
 
       function schedulePlayerResize() {
@@ -4239,31 +4728,28 @@
       }
 
       function seekPlayer(anchorMs) {
-        const offset = Math.max(0, Math.round(anchorMs || 0));
-        window.setTimeout(() => {
-          try {
-            if (state.player?.goto) {
-              state.player.goto(offset, false);
-            } else if (state.player?.getReplayer) {
-              const replayer = state.player.getReplayer();
-              if (replayer?.play && replayer?.pause) {
-                replayer.play(offset);
-                window.setTimeout(() => replayer.pause(), 40);
-              }
-            }
-          } catch (_) {}
-          fitReplayViewport();
-        }, 100);
+        if (!state.player || !state.selectedSession) return;
+        const duration = state.selectedSession.duration_ms;
+        const offset = Math.min(duration, Math.max(0, Math.round(anchorMs || 0)));
+        state.player.goto(offset, false);
+        state.playerAnchorMs = offset;
+        writeDeepLink(state.selectedSession.session_id, offset);
       }
 
-      function writeDeepLink(sessionId, atMs) {
-        const params = paramsFromForm({ mode: "sessionLoad" });
+      function writeDeepLink(sessionId, atMs, eventAt = null) {
+        const params = paramsFromForm({mode: state.mode});
+        if (state.mode !== "sessions") params.set("mode", state.mode);
+        if (params.has("session_id")) params.set("filter_session_id", params.get("session_id"));
         params.set("session_id", sessionId);
-        if (atMs) params.set("at_ms", String(Math.round(atMs)));
+        if (eventAt) params.set("event_at", eventAt);
+        else if (atMs > 0) params.set("at_ms", String(Math.round(atMs)));
         replaceUrl(replayPath, params);
       }
 
       async function copyLink() {
+        if (state.selectedSession && state.player) {
+          writeDeepLink(state.selectedSession.session_id, state.playerAnchorMs);
+        }
         await navigator.clipboard.writeText(location.href);
         setStatus("copied", true);
       }
@@ -4304,13 +4790,15 @@
       }
 
       function clearReplayInspectorContext() {
+        state.replayDetailRequest?.abort();
         state.selectedSession = null;
         state.selectedEvent = null;
         state.selectedFunnel = null;
         state.selectedFriction = null;
         state.selectedPersonItem = null;
         state.sessionPayload = null;
-        syncInspectorVisibility();
+        if (state.section === "replays") renderFacts(null);
+        else syncInspectorVisibility();
       }
 
       function syncInspectorVisibility() {
@@ -4377,14 +4865,22 @@
         event.preventDefault();
         requestSearchForCurrentMode();
       });
-      els.replaySection.addEventListener("click", () => switchSection("replays"));
-      els.analyticsSection.addEventListener("click", () => switchSection("analytics"));
+      for (const [link, section] of [[els.analyticsSection, "analytics"], [els.replaySection, "replays"]]) {
+        link?.addEventListener("click", (event) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          switchSection(section);
+        });
+      }
       els.sessionMode.addEventListener("click", () => switchMode("sessions"));
       els.eventMode.addEventListener("click", () => switchMode("events"));
       els.funnelMode.addEventListener("click", () => switchMode("funnels"));
       els.frictionMode.addEventListener("click", () => switchMode("friction"));
       els.personMode.addEventListener("click", () => switchMode("person"));
-      els.reload.addEventListener("click", requestSearchForCurrentMode);
+      els.reload.addEventListener("click", () => {
+        if (state.mode === "funnels") resetFunnelPage();
+        requestSearchForCurrentMode();
+      });
       els.toggleRail.addEventListener("click", () => setRailCollapsed(!state.railCollapsed));
       els.toggleInspector.addEventListener("click", () => {
         if (state.section === "analytics" || !replayHasInspectorContext()) {
@@ -4400,7 +4896,11 @@
         applyDatePreset(button.dataset.datePreset);
       });
       for (const input of [els.dateFrom, els.dateTo]) {
-        input.addEventListener("change", syncDatePresetFromInputs);
+        input.addEventListener("change", () => {
+          delete input.dataset.exact;
+          insightRelativePreset = "";
+          syncDatePresetFromInputs();
+        });
       }
       els.copyLink.addEventListener("click", () => copyLink().catch(() => setStatus("copy failed")));
       els.debugToggle.addEventListener("click", () => els.debug.classList.toggle("is-open"));
@@ -4410,7 +4910,7 @@
         els.filters.reset();
         document.getElementById("limit").value = "100";
         writeSemanticFilters({});
-        setFunnelSteps(defaultFunnelSteps.join(","));
+        setFunnelSteps("");
         setSignal("");
         syncAnalyticsDimensions();
         state.charts = null;
@@ -4424,22 +4924,34 @@
           ensureDefaultAnalyticsDateRange();
           requestAnalyticsSearch();
         } else {
-          renderResults();
-          renderFacts(null);
-          renderActivity([]);
-          setStatus("idle");
-          showMessage("empty", "Ready", "Load sessions, then select a recording to replay.");
-          replaceUrl(replayPath, new URLSearchParams());
+          state.funnelStep = "";
+          state.funnelCohort = "";
+          requestSearchForCurrentMode();
         }
       });
 
-      function bootFromUrl() {
-        const params = new URLSearchParams(location.search);
+      async function bootFromUrl() {
+        let params = new URLSearchParams(location.search);
         const bootingAnalytics =
           location.pathname === "/" ||
           location.pathname.replace(/\/$/, "") === analyticsPath ||
           params.get("section") === "analytics";
         const bootingReplay = location.pathname.replace(/\/$/, "") === replayPath;
+        let preset = "";
+        if (bootingAnalytics && params.has("insight")) {
+          els.activeTitle.textContent = "Opening saved insight…";
+          try {
+            const saved = await requestJson("/analytics/api/insights/" + encodeURIComponent(params.get("insight")));
+            if (state.section !== "analytics") return;
+            params = new URLSearchParams(saved.query);
+            preset = params.get("date_preset") || "";
+            openedInsight = saved;
+          } catch (error) {
+            els.activeTitle.textContent = "Saved insight unavailable";
+            showMessage("error", "Saved insight unavailable", error.message);
+            return;
+          }
+        }
         const metricParam = params.get("metric");
         if (bootingAnalytics && metricParam && !analyticsMetricModels[normalizeAnalyticsMetricRef(metricParam)]) {
           setMode("overview");
@@ -4448,22 +4960,42 @@
           return;
         }
         for (const [key, value] of params.entries()) {
-          if (key === "at_ms" || key === "mode" || key === "section") continue;
+          if (key === "at_ms" || key === "mode" || key === "section" || (bootingReplay && key === "session_id")) continue;
           setField(key, value);
         }
         syncAnalyticsDimensions();
-        if (bootingAnalytics) ensureDefaultAnalyticsDateRange();
+        if (bootingAnalytics && preset) {
+          applyDatePreset(preset, false);
+          if (params.has("granularity")) setField("granularity", params.get("granularity"));
+        } else if (bootingAnalytics) ensureDefaultAnalyticsDateRange();
         else syncDatePresetFromInputs();
+        if (openedInsight) openedInsight.signature = paramsFromForm({mode: "overview"}).toString();
         renderSemanticFilters();
         setFunnelSteps(params.get("steps") || document.getElementById("steps").value);
         setSignal(params.get("signal") || "");
         const sessionId = params.get("session_id");
         const atMs = Number(params.get("at_ms") || 0);
-        if (sessionId) {
-          setMode("sessions");
-          loadSessions({ silent: true, keepSelection: true })
-            .then(() => loadSession(sessionId, Number.isFinite(atMs) ? atMs : 0))
-            .catch((error) => showMessage("error", "Replay unavailable", error.message));
+        state.funnelStep = params.get("step") || "";
+        state.funnelCohort = params.get("cohort") || "";
+        const offset = Number(params.get("session_offset"));
+        state.funnelOffset = Number.isSafeInteger(offset) && offset > 0 ? offset : 0;
+        state.funnelAsOf = params.get("session_as_of");
+        if (bootingReplay && sessionId) {
+          setField("session_id", params.get("filter_session_id"));
+          const mode = params.get("mode");
+          setMode(mode && mode !== "overview" && modes[mode] ? mode : "sessions");
+          if (state.mode === "sessions") {
+            // A failed browse query must not hide a directly addressable recording.
+            loadSessions({keepSelection:true}).catch(() => {});
+          } else {
+            await runSearch();
+            if (state.section !== "replays" || state.mode !== mode) return;
+            if (mode === "funnels") {
+              state.selectedFunnel = state.funnels.find((session) => session.session_id === sessionId);
+              renderFunnelContext();
+            }
+          }
+          await loadSession(sessionId, Number.isFinite(atMs) ? atMs : 0, params.get("event_at"));
         } else if (bootingAnalytics) {
           setMode("overview");
           replaceAnalyticsUrlFromForm();
@@ -4473,7 +5005,7 @@
           runSearch();
         } else if (bootingReplay) {
           setMode("sessions");
-          renderActivity([]);
+          runSearch();
         } else {
           setMode("overview");
           replaceAnalyticsUrlFromForm();

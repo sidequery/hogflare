@@ -1,3 +1,5 @@
+import { serveReplayWarehouse } from "./replay_demo_warehouse.mjs";
+
 const port = Number(process.env.REPLAY_DEMO_PORT || 4666);
 
 let nextNodeId = 1;
@@ -398,7 +400,7 @@ const journeyEvents = [
   { type: 3, timestamp: 1_700, data: { source: 3, x: 0, y: 420 } },
 ];
 
-const rows = [
+export const rows = [
   {
     uuid: "demo-chunk-1",
     event: "$snapshot",
@@ -481,17 +483,19 @@ const rows = [
   },
 ];
 
-Bun.serve({
-  port,
-  async fetch(request) {
-    let payload = {};
-    try {
-      payload = await request.json();
-    } catch {}
-    console.log(payload.query || "no query");
-    return Response.json({ result: { rows } });
-  },
-});
+// Keep the demonstration inside the explorer's recent range, with product
+// occurrences on the same clock as the recorded browser interactions.
+const shift = Date.now() - 15 * 60_000 - Date.parse("2026-05-22T10:00:00Z");
+for (const row of rows) {
+  const occurredAt = Date.parse(row.created_at) + shift;
+  row.timestamp = new Date(occurredAt).toISOString();
+  row.created_at = new Date(occurredAt + 10_000).toISOString();
+  for (const event of row.properties.events ?? []) {
+    event.timestamp = occurredAt + event.timestamp - 1_000;
+  }
+}
 
-console.log(`replay sql demo stub listening on ${port}`);
-await new Promise(() => {});
+if (import.meta.main) {
+  const server = serveReplayWarehouse(rows, port);
+  console.log(`replay sql demo stub listening on ${server.port}`);
+}

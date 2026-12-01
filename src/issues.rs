@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use axum::{
     extract::{Query, State},
-    response::{IntoResponse, Response},
+    response::{Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -19,9 +19,15 @@ use crate::{
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/errors", get(page))
+        .route("/errors/", get(page))
         .route("/errors/api/inbox", get(inbox))
         .route("/errors/api/occurrences", get(occurrences))
         .route("/errors/api/status", post(update_status))
+}
+
+async fn page() -> Html<String> {
+    Html(crate::ui::reviewer_html(include_str!("issues_ui.html")))
 }
 
 #[derive(Deserialize, Serialize)]

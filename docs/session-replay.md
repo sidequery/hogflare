@@ -22,7 +22,7 @@ Replay APIs require:
 | `HOGFLARE_REPLAY_BUCKET` | R2 bucket name backing the R2 Data Catalog warehouse. |
 | `HOGFLARE_REPLAY_R2_SQL_TOKEN` | R2 SQL/Data Catalog token. Store as a secret. |
 | `HOGFLARE_REPLAY_EVENTS_TABLE` | Optional Iceberg table. Defaults to `default.hogflare_events`. |
-| `HOGFLARE_REPLAY_QUERY_LIMIT` | Optional maximum rows read per replay API request. Defaults to `5000`. |
+| `HOGFLARE_REPLAY_QUERY_LIMIT` | Maximum warehouse rows per query page, default `5000`. Exact recording lookups and funnel calculations can read multiple pages. |
 | `HOGFLARE_REPLAY_R2_SQL_ENDPOINT` | Optional override used by tests and local demos. |
 
 The token stays server-side in the Worker. The browser only calls Hogflare's replay API.
@@ -32,14 +32,21 @@ Product analytics has a separate first-class route and API. See [product analyti
 ## Routes
 
 - `/replay` serves the explorer UI.
-- `/replay/api/sessions` lists replay sessions by reading `$snapshot_items` and legacy `$snapshot` rows from Iceberg through R2 SQL.
-- `/replay/api/events` searches product events while excluding replay recording rows.
-- `/replay/api/funnels` classifies sessions as converted, stuck, or dropped for an ordered `steps` list of event names.
+- `/replay/api/sessions` selects recent session IDs before paging through all their chunks. Duration, first/last URL, and event counts use the full selected recordings. A `scan_limited` response means that more candidate sessions exist beyond the requested limit. The `event_name` filter matches a product occurrence in that exact project and session.
+- `/replay/api/events` searches product events while excluding replay recording rows. Each event has its SDK occurrence time (`occurred_at`, falling back to ingestion when missing) and `recording_available`, which indicates that at least one matching chunk exists.
+- `/replay/api/event-catalog` returns observed event names with occurrence counts, sorted by frequency. The optional `search` parameter matches part of a name, case-insensitively.
+- `/replay/api/funnels` groups events in occurrence-time order for sessions that reached the first step. Supply `steps` as a JSON array to preserve event names containing punctuation. In `step_counts`, `reached` counts sessions that reached the step, and `dropped` counts those that stopped immediately before it, including stuck sessions. A one-based `step` with `cohort=reached` or `cohort=dropped` selects contributors. An optional `status` filters the session list.
 - `/replay/api/friction` computes replay-derived signals such as rage clicks, dead clicks, form thrash, long idle gaps, repeated navigation, and deep scroll without follow-up.
 - `/replay/api/person` joins a distinct ID's replay sessions and product events into one journey timeline.
-- `/replay/api/sessions/:session_id` returns normalized rrweb events plus an activity timeline for one session.
+- `/replay/api/sessions/:session_id` selects the project's exact session in the warehouse before applying a page limit. It reads all matching chunks with a time-and-UUID cursor, including older nested legacy recording formats and sessions spanning identification. The response includes rrweb `events`, derived `activity`, and `product_events` with offsets from the recording start. `availability` is `playable` for decodable data containing a full snapshot, `incomplete` for partially decodable recordings or those lacking a full snapshot, or `unavailable` when no rrweb events can be decoded. A missing recording returns HTTP 404.
 
 ## Filters
+
+Funnel responses contain at most 100 whole entrant sessions and 4,000 step occurrences per page. Smaller configured warehouse page sizes can lower the occurrence limit. `population.examined_sessions` is the denominator for the page. When `population.complete` is false, the counts describe that page only. Pass `population.next_offset` as `session_offset` and `population.as_of` as `session_as_of` to continue with the same ingestion cutoff. The list's `limit` only changes how many contributors are displayed.
+
+The explorer shows the number of complete entrant sessions covered by each partial-results page. Next and Previous use the same ingestion cutoff, including when you select a reached or dropped cohort. A shared page link reopens its original offset and cutoff. Change the funnel steps, date range, or population filters to start a new snapshot. Reload also starts fresh from the first page.
+
+Each recording or occurrence read is bounded to 16 warehouse pages and 8 MiB of response data; expanded recording payloads have an 8 MiB decode budget. Named recording reads either finish, identify undecodable chunks in `availability`, or return a visible error. HTTP 422 identifies a query too large to return in full. The player receives expanded rrweb snapshots and mutation fields from PostHog's `cv: 2024-10` codec.
 
 These query parameters can narrow replay reads:
 
@@ -58,7 +65,7 @@ These query parameters can narrow replay reads:
 - `max_events`
 - `limit`
 
-Session deep links use `session_id` plus `at_ms`.
+Session deep links use `session_id` plus a relative `at_ms`. To open a recording from an event, pass its RFC 3339 `occurred_at` as the session API's `event_at`. The server calculates the offset from the first rrweb timestamp and clamps it to the recording duration.
 
 ## Local Demo
 

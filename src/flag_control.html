@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Feature flags · Hogflare</title>
+<style>
+.workbench #revision{font-size:12px;font-weight:500;color:var(--muted);font-variant-numeric:tabular-nums}
+.workbench .scene-name,.workbench .panel-head{display:flex;align-items:center;gap:10px}
+.workbench .panel-head{justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--edge);background:var(--warm)}
+.workbench .panel-body{padding:16px}
+.workbench .layout{display:grid;gap:18px;align-items:start}
+.workbench .layout[data-editing]{grid-template-columns:minmax(180px,.8fr) minmax(0,1.9fr)}
+.workbench .layout:not([data-editing]) #all-flags{display:none}
+.workbench .layout[data-editing] .extra-col{display:none}
+.workbench .flag-key{word-break:break-word;text-align:left}
+.workbench .flag-desc{display:block;color:var(--muted);font-size:12px}
+.workbench table tr[aria-current=true] td{background:var(--wash)}
+.workbench #flag-detail{min-width:0}
+.workbench #flag-detail>section{margin-bottom:12px}
+.workbench .controls-grid{display:grid;grid-template-columns:minmax(140px,2fr) minmax(100px,1fr);gap:14px 20px}
+.workbench label.field{display:grid;align-content:start;gap:5px;font-size:13px;font-weight:590}
+.workbench label.field input,.workbench label.field textarea{width:100%;font-weight:400}
+.workbench .field textarea{font:12px/1.55 ui-monospace,monospace}
+.workbench .key-input{font:13px ui-monospace,monospace}
+.workbench .toggle-label{display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:13px}
+.workbench .toggle-label input{appearance:none;position:relative;width:30px;height:18px;padding:0;cursor:pointer;border-radius:15px;border:1px solid #aaa6b3;background:#d5d3d7;margin:0}
+.workbench .toggle-label input:before{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;background:white;border-radius:50%;box-shadow:0 1px 2px #0003}
+.workbench .toggle-label input:checked{background:var(--accent);border-color:var(--accent)}.workbench .toggle-label input:checked:before{left:14px}
+.workbench summary{font-weight:570;color:var(--ink)}
+.workbench details{margin:14px 0;border-top:1px solid var(--edge);padding-top:12px}
+.workbench details[open] summary{margin-bottom:10px}
+.workbench #history{display:grid}.workbench #history button{border:0;border-radius:0;border-bottom:1px solid var(--edge);padding:11px 16px;text-align:left;font-weight:550}
+.workbench #history button:last-child{border:0}
+.workbench .step-actions{margin-top:15px}
+.workbench #outcome:not(:empty){margin-top:12px;padding:8px 12px;border-radius:5px;background:var(--wash)}
+.workbench #detail:empty,.workbench #status:empty{display:none}
+.workbench #more,.workbench #restore-panel{margin:10px 14px}
+.workbench .back-link{color:var(--accent)}
+@media(max-width:820px){.workbench .layout[data-editing]{grid-template-columns:1fr}.workbench .layout[data-editing] #project-flags{display:none}.workbench .optional-col{display:none}}
+@media(max-width:520px){.workbench .controls-grid{grid-template-columns:1fr}.workbench .flag-key{max-width:150px}.workbench .scene-name{align-items:start;flex-direction:column;gap:2px}}
+</style>
+<link rel="stylesheet" href="/static/reviewer.css" />
+  </head>
+<body>
+<!-- reviewer-navigation -->
+<main class="workbench">
+<header class="heading"><div class="scene-name"><h1>Feature flags</h1><span id="revision"></span></div><button type="button" class="primary" id="new" disabled>New flag</button></header>
+<p class="notice" id="status" role="status" aria-live="polite"></p>
+<div class="layout" id="flag-workspace">
+<section id="project-flags" aria-label="Project flags">
+<div class="filter-bar"><label class="search-label" for="filter"><span class="sr-only">Find a flag</span><input class="search" type="search" id="filter" placeholder="Search feature flags"></label></div>
+<div id="flags"></div>
+</section>
+<div id="flag-detail">
+<section id="editor" class="surface" hidden>
+<header class="panel-head"><h2 id="editor-title">Edit flag</h2><button type="button" id="all-flags" class="back-link">All flags</button></header>
+<div class="panel-body">
+<div class="controls-grid"><label class="field" for="key">Flag key<input class="key-input" id="key"></label><label class="field" for="rollout">Default rollout (%)<input type="number" min="0" max="100" step="any" id="rollout"></label><label class="toggle-label"><input type="checkbox" id="enabled"> Enabled</label></div>
+<details><summary>Release conditions and payloads</summary><label class="field" for="options">Definition options (JSON)<textarea id="options" rows="8" spellcheck="false"></textarea></label></details>
+<div class="actions"><button class="primary" type="button" id="publish">Publish changes</button></div></div>
+</section>
+<section id="preview-panel" class="surface" hidden><header class="panel-head"><h2>Preview evaluation</h2></header><div class="panel-body">
+<label class="field" for="person">Distinct ID<input id="person" autocomplete="off"></label>
+<details><summary>Override evaluation properties</summary><label class="field" for="overrides">Person properties, groups or evaluation contexts (JSON)<textarea id="overrides" rows="5" spellcheck="false">{}</textarea></label></details>
+<div class="actions"><button type="button" id="preview">Evaluate draft</button></div>
+<p id="outcome" role="status"></p><pre id="detail"></pre>
+</div></section>
+<section class="surface"><header class="panel-head"><h2>Revision history</h2></header><div id="history"></div><button id="more" hidden>Older revisions</button>
+<div id="restore-panel" hidden><h3 id="restore-title"></h3><pre id="restore-definition"></pre>
+<button type="button" id="restore">Publish this revision again</button><button type="button" id="cancel">Close</button></div></section>
+</div></div></main>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+let current, writable = false, selected = -1, restoreTarget, oldest, dirty = false;
+const definitions = config => Array.isArray(config) ? config : (config.flags ??= []);
+const status = message => { el("status").textContent = message; };
+async function api(path, method = "GET", body) {
+    const response = await fetch("/feature-flags/api/" + path, {
+        method, headers: body ? {"Content-Type":"application/json"} : {}, body: body ? JSON.stringify(body) : undefined
+    });
+    if (!response.ok) {
+        const text = await response.text();
+        let message = text;
+        try { message = JSON.parse(text).error || text; } catch {}
+        throw new Error(message || "Request failed (" + response.status + ").");
+    }
+    return response.json();
+}
+function discard() { return !dirty || window.confirm("Discard the unpublished changes?"); }
+function node(tag, text, cls) {
+    const item = document.createElement(tag);
+    if (text != null) item.textContent = text;
+    if (cls) item.className = cls;
+    return item;
+}
+function showList() {
+    const flags = definitions(current.configuration), target = el("flags");
+    const rows = flags.map((flag,index) => ({flag,index})).filter(({flag}) => flag.key.toLowerCase().includes(el("filter").value.toLowerCase()));
+    if (!rows.length) {
+        target.replaceChildren(node("p", flags.length ? "No matching flags." : "No flags yet.", "surface empty")); return;
+    }
+    const frame = node("div",null,"surface table-scroll"), table = node("table"), header = table.createTHead().insertRow();
+    for(const [name,cls] of [["Flag key",""],["Status",""],["Type","extra-col optional-col"],["Release conditions","extra-col"]]) {
+        const th=node("th",name,cls); th.scope="col"; header.append(th);
+    }
+    const body=table.createTBody();
+    for (const {flag,index} of rows) {
+        const row=body.insertRow(); row.setAttribute("aria-current",String(el("flag-workspace").hasAttribute("data-editing") && selected === index));
+        const key=node("button",flag.key,"row-action flag-key");
+        key.type="button"; key.onclick=()=>{if(discard()) edit(index)};
+        const keyCell=row.insertCell();keyCell.append(key);
+        if (flag.description) keyCell.append(node("small",flag.description,"flag-desc"));
+        const on=flag.active !== false, badge=node("span",on ? "Enabled" : "Disabled","status-pill");badge.dataset.state=on ? "enabled" : "disabled";
+        row.insertCell().append(badge);
+        const groups=flag.filters?.groups || flag.conditions || [];
+        const variants=flag.filters?.multivariate?.variants || flag.variants || [];
+        row.append(node("td",variants.length ? "Multivariate" : "Boolean","extra-col optional-col"));
+        row.append(node("td",groups.length ? groups.length + (groups.length===1 ? " rule" : " rules") : (flag.rollout_percentage ?? 100) + "% rollout","extra-col"));
+    }
+    frame.append(table);target.replaceChildren(frame);
+}
+function scene(key, isNew) {
+    const url=new URL(location.href);
+    url.searchParams.delete("flag");url.searchParams.delete("new");
+    if(key) url.searchParams.set("flag",key);else if(isNew) url.searchParams.set("new","1");
+    history.replaceState(null,"",url);
+}
+function listScene() {
+    dirty=false;selected=-1;delete el("flag-workspace").dataset.editing;
+    el("editor").hidden=true;el("preview-panel").hidden=true;scene(null,false);showList();
+}
+function edit(index) {
+    dirty = false; selected = index;
+    const flag = definitions(current.configuration)[index] || {key:"", active:false};
+    const {key, active, rollout_percentage, ...options} = flag;
+    el("editor-title").textContent = index < 0 ? "New flag" : key;
+    el("key").value = key; el("enabled").checked = active !== false;
+    el("rollout").value = rollout_percentage ?? 100;
+    el("options").value = JSON.stringify(options, null, 2);
+    el("outcome").textContent = ""; el("detail").textContent = "";
+    el("editor").hidden = false; el("preview-panel").hidden = false;
+    el("flag-workspace").dataset.editing="";scene(key,index<0);
+    el("publish").disabled = !writable; showList();
+}
+function draft() {
+    const key = el("key").value.trim(), rollout = el("rollout").valueAsNumber;
+    if (!key || !Number.isFinite(rollout) || rollout < 0 || rollout > 100) throw new Error("Enter a flag key and a rollout from 0 to 100%.");
+    const options = JSON.parse(el("options").value);
+    if (!options || typeof options !== "object" || Array.isArray(options)) throw new Error("Definition options must be a JSON object.");
+    const config = structuredClone(current.configuration);
+    const items = definitions(config);
+    const def = {...options, key, active:el("enabled").checked, rollout_percentage:rollout};
+    if (selected < 0) items.push(def); else items[selected] = def;
+    return config;
+}
+async function load(key) {
+    const response = await api("config");
+    current = response.current; writable = response.writable;
+    el("new").disabled = !writable;
+    el("revision").textContent = "Revision " + current.revision;
+    const flags = definitions(current.configuration);
+    const params = new URLSearchParams(location.search);
+    const targetKey = key || params.get("flag");
+    const target = flags.findIndex(flag => flag.key === targetKey);
+    if (target >= 0) edit(target);
+    else if (writable && params.get("new")==="1") edit(-1);
+    else listScene();
+    if (!writable) status("Deployment configuration is read only. Configure persistent flag storage to publish changes.");
+    el("history").replaceChildren(); el("restore-panel").hidden = true;
+    await historyPage();
+}
+async function historyPage(before) {
+    const page = await api("history" + (before == null ? "" : "?before=" + before));
+    for (const row of page) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = row.revision === 0 ? "Revision 0 · deployment configuration"
+            : "Revision " + row.revision + " · " + new Date(row.published_at).toLocaleString()
+            + (row.restored_from != null ? " · restored revision " + row.restored_from : "");
+        button.onclick = guarded(async () => {
+            const entry = await api("history/" + row.revision);
+            restoreTarget = entry.revision;
+            el("restore-title").textContent = "Revision " + restoreTarget;
+            el("restore-definition").textContent = JSON.stringify(entry.configuration, null, 2);
+            el("restore").hidden = !writable || entry.revision === current.revision;
+            el("restore-panel").hidden = false;
+        });
+        el("history").append(button);
+    }
+    oldest = page.at(-1)?.revision || 0;
+    el("more").hidden = oldest === 0;
+}
+function guarded(action) {
+    return async () => { try { await action(); } catch (error) { status(error.message); } };
+}
+el("filter").oninput = () => { if (current) showList(); };
+el("editor").oninput = () => { dirty = true; el("outcome").textContent = ""; el("detail").textContent = ""; };
+el("all-flags").onclick = () => { if (discard()) listScene(); };
+el("new").onclick = () => { if (discard()) { edit(-1); el("key").focus(); } };
+el("publish").onclick = guarded(async () => {
+    const entry = await api("config", "PUT", {expected_revision:current.revision, configuration:draft()});
+    dirty = false; await load(el("key").value.trim()); status("Published revision " + entry.revision + ".");
+});
+el("preview").onclick = guarded(async () => {
+    el("outcome").textContent = ""; el("detail").textContent = "";
+    const key = el("key").value.trim();
+    const context = {...JSON.parse(el("overrides").value), distinct_id:el("person").value, flag_keys_to_evaluate:[key]};
+    const details = await api("preview", "POST", {context, configuration:draft()});
+    const result = details[key];
+    if (!result) { el("outcome").textContent = "Excluded by evaluation context."; el("detail").textContent = ""; return; }
+    const rule = result.reason?.condition_index;
+    el("outcome").textContent = (result.enabled ? "Enabled" : "Disabled")
+        + (result.variant ? " · " + result.variant : "") + (rule == null ? "" : " · Rule " + (rule + 1))
+        + " · " + result.reason.code.replaceAll("_", " ");
+    el("detail").textContent = JSON.stringify(result, null, 2);
+});
+el("restore").onclick = guarded(async () => {
+    if (!discard()) return;
+    const entry = await api("rollback", "POST", {expected_revision:current.revision, revision:restoreTarget});
+    dirty = false; await load(); status("Published revision " + entry.revision + ".");
+});
+el("cancel").onclick = () => { el("restore-panel").hidden = true; };
+el("more").onclick = guarded(() => historyPage(oldest));
+guarded(() => load())();
+</script>
+</body></html>

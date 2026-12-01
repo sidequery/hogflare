@@ -1,0 +1,67 @@
+<svg class="workspace-symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
+  <defs>
+    <symbol id="hf-trends" viewBox="0 0 24 24"><path d="M4 18V9m5 9V5m5 13v-7m5 7V3" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/></symbol>
+    <symbol id="hf-replay" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="4" fill="currentColor"/><path d="m10 8 6 4-6 4z" fill="white"/></symbol>
+    <symbol id="hf-issues" viewBox="0 0 24 24"><path d="m10 3-9 15a2 2 0 0 0 2 3h18a2 2 0 0 0 2-3L14 3a2.3 2.3 0 0 0-4 0Z" fill="currentColor"/><path d="M12 8v5m0 3v.5" stroke="white" stroke-linecap="round" stroke-width="2.4"/></symbol>
+    <symbol id="hf-flags" viewBox="0 0 24 24"><path d="M5 3v18" stroke="currentColor" stroke-width="2.7" stroke-linecap="round"/><path d="M6 4c5-4 8 4 15 0l-2 5 2 4c-7 4-11-4-15 0Z" fill="currentColor"/></symbol>
+    <symbol id="hf-events" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="hf-funnels" viewBox="0 0 24 24"><path d="M3 5h18l-7 8v6l-4 2v-8Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="hf-journeys" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="8" cy="7" r="3"/><path d="M2 20c0-7 12-7 12 0m2-14 4 4-4 4m-3-4h7"/></g></symbol>
+  </defs>
+</svg>
+<nav class="workspace-nav" aria-label="Workspace">
+  <a class="workspace-brand" href="/" aria-label="Hogflare home">
+    <img src="/static/reviewer/hog.png" width="32" height="37" alt="" />
+    <span>Hogflare</span>
+  </a>
+  <div class="workspace-group">
+    <a id="analyticsSection" href="/analytics" data-view="analytics" title="Product analytics"><svg aria-hidden="true"><use href="#hf-trends"/></svg><span>Product analytics</span></a>
+    <a id="replaySection" href="/replay" data-view="replay" title="Session replay"><svg aria-hidden="true"><use href="#hf-replay"/></svg><span>Session replay</span></a>
+    <a href="/errors" data-view="errors" title="Error tracking"><svg aria-hidden="true"><use href="#hf-issues"/></svg><span>Error tracking</span></a>
+    <a href="/feature-flags" data-view="feature-flags" title="Feature flags"><svg aria-hidden="true"><use href="#hf-flags"/></svg><span>Feature flags</span></a>
+  </div>
+  <div class="workspace-group workspace-explore">
+    <div class="workspace-label">Explore</div>
+    <a href="/replay?mode=events" title="Events"><svg aria-hidden="true"><use href="#hf-events"/></svg><span>Events</span></a>
+    <a href="/replay?mode=funnels" title="Funnels"><svg aria-hidden="true"><use href="#hf-funnels"/></svg><span>Funnels</span></a>
+    <a href="/replay?mode=person" title="Person journey"><svg aria-hidden="true"><use href="#hf-journeys"/></svg><span>Person journey</span></a>
+  </div>
+  <button type="button" class="workspace-collapse" aria-label="Collapse navigation" title="Collapse navigation">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14m7-10-3 3 3 3"/></g></svg>
+    <span>Collapse sidebar</span>
+  </button>
+</nav>
+<div class="workspace-path" aria-label="Product location">
+  <span>Workspace</span><span aria-hidden="true">/</span><strong id="workspaceLocation"></strong>
+</div>
+<script>
+  (() => {
+    const nav = document.querySelector(".workspace-nav");
+    const collapse = nav.querySelector(".workspace-collapse");
+    function setCollapsed(value) {
+      document.body.classList.toggle("workspace-compact", value);
+      collapse.setAttribute("aria-expanded", String(!value));
+      collapse.title = value ? "Expand navigation" : "Collapse navigation";
+      collapse.setAttribute("aria-label", collapse.title);
+    }
+    try { setCollapsed(localStorage.getItem("hogflare.sidebar.compact") === "true"); } catch { setCollapsed(false); }
+    collapse.addEventListener("click", () => {
+      const compact = !document.body.classList.contains("workspace-compact");
+      setCollapsed(compact);
+      try { localStorage.setItem("hogflare.sidebar.compact", String(compact)); } catch {}
+      window.dispatchEvent(new Event("resize"));
+    });
+    function showView(view) {
+      for (const link of nav.querySelectorAll("[data-view]")) {
+        if (link.dataset.view === view) {
+          link.setAttribute("aria-current", "page");
+          document.getElementById("workspaceLocation").textContent = link.textContent.trim();
+        } else {
+          link.removeAttribute("aria-current");
+        }
+      }
+    }
+    showView(location.pathname.split("/")[1] || "analytics");
+    document.addEventListener("reviewer-view", event => showView(event.detail));
+  })();
+</script>

@@ -1,4 +1,5 @@
 import { createRequire } from 'module';
+import { createServer } from 'node:http';
 import path from 'path';
 import { chromium } from 'playwright';
 
@@ -12,7 +13,7 @@ if (!apiHost) {
 const apiKey = process.env.HOGFLARE_API_KEY || 'phc_test_replay_key';
 const distinctId = process.env.HOGFLARE_DISTINCT_ID || 'js-replay-user';
 const posthogPackage = path.dirname(require.resolve('posthog-js/package.json'));
-const posthogBundle = path.join(posthogPackage, 'dist', 'array.full.no-external.js');
+const posthogBundle = path.join(posthogPackage, 'dist', 'array.js');
 
 const browser = await chromium.launch({ headless: true });
 const context = await browser.newContext({
@@ -45,7 +46,14 @@ const replayResponse = new Promise((resolve) => {
   });
 });
 
-await page.goto(`${apiHost}/healthz`);
+// The customer's website and the Worker normally have different origins.
+const customerSite = createServer((_request, response) => {
+  response.writeHead(200, { 'Content-Type': 'text/html' });
+  response.end('<html></html>');
+});
+await new Promise(resolve => customerSite.listen(0, '127.0.0.1', resolve));
+customerSite.unref();
+await page.goto(`http://127.0.0.1:${customerSite.address().port}/`);
 await page.setContent(`
   <!doctype html>
   <html>
@@ -103,48 +111,19 @@ await page.evaluate(
   { apiHost, apiKey, distinctId },
 );
 
-await page.evaluate(() => {
-  window.__hogflareReplayDebug = {
-    captureCalls: [],
-    sendRequests: [],
-  };
-
-  const originalCapture = window.posthog.capture.bind(window.posthog);
-  window.posthog.capture = (...args) => {
-    const call = {
-      event: args[0],
-      optionKeys: Object.keys(args[2] || {}),
-      url: args[2]?._url || null,
-      batchKey: args[2]?._batchKey || null,
-      isCapturing: window.posthog.is_capturing?.(),
-      requestBatching: window.posthog.config?.request_batching,
-    };
-    window.__hogflareReplayDebug.captureCalls.push(call);
-    const result = originalCapture(...args);
-    call.returned = !!result;
-    call.resultEvent = result?.event || null;
-    call.resultKeys = result ? Object.keys(result) : [];
-    return result;
-  };
-
-  const originalSendRequest = window.posthog._send_request.bind(window.posthog);
-  window.posthog._send_request = (options) => {
-    window.__hogflareReplayDebug.sendRequests.push({
-      method: options?.method,
-      url: options?.url,
-      batchKey: options?.batchKey || null,
-      compression: options?.compression || null,
-      event: Array.isArray(options?.data) ? 'array' : options?.data?.event || null,
-    });
-    return originalSendRequest(options);
-  };
-});
 
 await page.waitForFunction(
   () => window.posthog?.sessionRecording && ['active', 'buffering'].includes(window.posthog.sessionRecording.status),
   null,
   { timeout: 15000 },
-);
+).catch(async error => {
+  const recording = await page.evaluate(() => ({
+    status: window.posthog?.sessionRecording?.status,
+    instance: Boolean(window.posthog?.__loaded),
+    config: window.posthog?.config?.api_host,
+  }));
+  throw new Error(`Recorder failed to start: ${JSON.stringify({recording, requests, consoleMessages})}`, { cause: error });
+});
 
 await page.fill('#name', 'Replay input value');
 await page.click('#record-button');
@@ -154,62 +133,31 @@ await page.evaluate(() => {
   el.textContent = 'Late mutation marker';
   document.getElementById('app').appendChild(el);
 });
-
-await page.waitForFunction(
-  () => {
-    const lazyRecorder = window.posthog?.sessionRecording?._lazyLoadedSessionRecording;
-    return (lazyRecorder?._buffer?.data?.length || 0) > 0;
-  },
-  null,
-  { timeout: 10000 },
-);
-await page.waitForTimeout(500);
-
-const flushResult = await page.evaluate(() => {
-  const posthog = window.posthog;
-  const lazyRecorder = posthog?.sessionRecording?._lazyLoadedSessionRecording;
-
-  if (lazyRecorder && typeof lazyRecorder._flushBuffer === 'function') {
-    const bufferLengthBeforeFlush = lazyRecorder._buffer?.data?.length || 0;
-    lazyRecorder._flushBuffer();
-    return {
-      status: posthog.sessionRecording.status,
-      flushedVia: '_flushBuffer',
-      started: posthog.sessionRecordingStarted?.(),
-      bufferLengthBeforeFlush,
-      bufferLengthAfterFlush: lazyRecorder._buffer?.data?.length || 0,
-      debug: window.__hogflareReplayDebug,
-    };
-  }
-
-  posthog?.sessionRecording?.stopRecording?.();
-  return {
-    status: posthog?.sessionRecording?.status,
-    flushedVia: 'stopRecording',
-    started: posthog?.sessionRecordingStarted?.(),
-    debug: window.__hogflareReplayDebug,
-  };
-});
-
+// Leave a recorded interaction after the marker. Seeking exactly to the last
+// timestamp should also reproduce the DOM state before the recording ended.
+await page.waitForTimeout(250);
+const finalUpload = page.waitForResponse(response =>
+  new URL(response.url()).pathname.replace(/\/$/, '') === '/s' && response.request().method() === 'POST',
+  {timeout: 15000});
+await page.click('#name');
+await finalUpload;
 const status = await Promise.race([
   replayResponse,
   page.waitForTimeout(15000).then(() => null),
 ]);
 
 await browser.close();
+customerSite.close();
 
 if (status === null || replayStatus === null || replayStatus >= 400) {
   throw new Error(
-    `Replay upload did not complete successfully. replayStatus=${replayStatus}, flush=${JSON.stringify(
-      flushResult,
-    )}, requests=${JSON.stringify(requests)}, console=${JSON.stringify(consoleMessages)}`,
+    `Replay upload did not complete. status=${replayStatus}, requests=${JSON.stringify(requests)}, console=${JSON.stringify(consoleMessages)}`,
   );
 }
 
 console.log(
   JSON.stringify({
     replayStatus,
-    flushResult,
     requests,
     consoleMessages,
   }),
