@@ -216,8 +216,8 @@
       const q = new URLSearchParams(query); q.set("panel",name);
       return requestJson("/analytics/api/charts",q,{signal});
     };
-    const [totals, trend, byProperty] = await Promise.all([
-      panel("summary"), panel("series"), query.has("breakdown_property") ? panel("focus_breakdown") : null
+    const [totals, trend, byDimension] = await Promise.all([
+      panel("summary"), panel("series"), query.has("breakdown_property") || query.has("dimension") ? panel("focus_breakdown") : null
     ]);
     const metric = totals.summary.find(m => m.semantic_ref === trend.focus.metric);
     tile.append(el("small", [saved.query.event_name,trend.focus.metric_label].filter(Boolean).join(" · ")));
@@ -227,11 +227,12 @@
     }
     if (trend.series.length) tile.append(chart(trend.series, trend.focus));
     else tile.append(el("p","No activity in this period.","muted"));
-    for (const breakdown of byProperty?.breakdowns || []) {
+    for (const breakdown of byDimension?.breakdowns || []) {
       const group = el("div",null,"breakdowns");
       group.append(el("small",breakdown.title));
       for (const row of breakdown.rows) {
         const btn = insightButton(row.label,() => showInsightContributors({query,breakdown,row}));
+        btn.disabled = Boolean(row.is_other);
         btn.append(el("strong",insightMeasure(row.value,breakdown.metric)));
         group.append(btn);
       }

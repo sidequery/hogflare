@@ -2384,6 +2384,8 @@
       ];
       const analyticsPath = "/analytics";
       const replayPath = "/replay";
+      // Saved definitions can specify a focus dimension and constraints beyond the editor controls.
+      const analyticsConstraints = new URLSearchParams();
 
       function paramsFromForm(options = {}) {
         const params = new URLSearchParams();
@@ -2395,6 +2397,9 @@
           if (!trimmed) continue;
           if (skip.has(key)) continue;
           params.set(key, valueForQuery(key, trimmed));
+        }
+        if (mode === "overview") {
+          for (const [key, value] of analyticsConstraints) params.set(key, value);
         }
         if (mode === "funnels" && options.includeFunnelPage !== false) {
           if (state.funnelStep && state.funnelCohort) {
@@ -2685,7 +2690,9 @@
 
       function syncAnalyticsDimensions() {
         const model = analyticsMetricModels[els.metric.value] || "events";
-        els.dimension.value = analyticsDefaultDimensions[model] || "events.event_type";
+        const dimension = analyticsConstraints.get("dimension");
+        if (dimension && !dimension.startsWith(model + ".")) analyticsConstraints.delete("dimension");
+        els.dimension.value = analyticsConstraints.get("dimension") || analyticsDefaultDimensions[model] || "events.event_type";
       }
 
       function semanticFilters() {
@@ -3495,7 +3502,9 @@
         const focus = analyticsFocusFromCurrentForm();
         const model = analyticsMetricModels[focus.metric] || "events";
         const supportedPanels = analyticsLeaderboardDimensions[model] || {};
-        const order = insightField("breakdown_property") ? ["summary", "series", "focus_breakdown", ...analyticsPanelOrder.slice(2)] : analyticsPanelOrder;
+        const dimension = analyticsConstraints.get("dimension");
+        const focusBreakdown = insightField("breakdown_property") || (dimension && !Object.values(supportedPanels).includes(dimension));
+        const order = focusBreakdown ? ["summary", "series", "focus_breakdown", ...analyticsPanelOrder.slice(2)] : analyticsPanelOrder;
         return order.filter((panel) => {
           if (panel === "focus_breakdown") return true;
           if (["summary", "series"].includes(panel)) return true;
@@ -4886,6 +4895,7 @@
         const wasAnalytics = state.section === "analytics";
         cancelAnalyticsRequests();
         els.filters.reset();
+        for (const key of Array.from(analyticsConstraints.keys())) analyticsConstraints.delete(key);
         document.getElementById("limit").value = "100";
         writeSemanticFilters({});
         setFunnelSteps("");
@@ -4936,6 +4946,11 @@
           setStatus("error");
           showMessage("error", "Analytics unavailable", `Unsupported analytics metric: ${metricParam}`);
           return;
+        }
+        if (bootingAnalytics) {
+          for (const key of ["dimension", "distinct_id", "session_id", "limit"]) {
+            if (params.get(key)) analyticsConstraints.set(key, params.get(key));
+          }
         }
         for (const [key, value] of params.entries()) {
           if (key === "at_ms" || key === "mode" || key === "section" || (bootingReplay && key === "session_id")) continue;
