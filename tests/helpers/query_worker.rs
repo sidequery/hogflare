@@ -37,23 +37,17 @@ async fn deployed_worker_forwards_authenticated_project_charts(
         tokio::spawn(async move { axum::serve(query_listener, query_service).await });
     let temp = TempDir::new()?;
     let root = temp.path();
-    let bundle = std::env::current_dir()?.join("build");
-    // Copy the original module into this fixture's directory. The identity test
-    // prepares its separate .mjs shim and can run in parallel.
-    let source = fs::read_to_string(bundle.join("index.js"))?.replacen(
-        "import source wasmModule from",
-        "import wasmModule from",
-        1,
-    );
-    fs::write(root.join("index.mjs"), source)?;
-    fs::copy(bundle.join("index_bg.wasm"), root.join("index_bg.wasm"))?;
+    // Keep the watched bundle separate from Wrangler's writable state and logs.
+    // Both Worker tests hold WRANGLER_TEST while using this shim.
+    patch_worker_bundle()?;
+    let entry = std::env::current_dir()?.join("build/worker.mjs");
     let config = root.join("wrangler.toml");
     fs::write(
         &config,
         format!(
             r#"
 name = "hogflare-chart-test"
-main = "index.mjs"
+main = "{}"
 {compatibility_date}
 [vars]
 CLOUDFLARE_PIPELINE_ENDPOINT = "{query_origin}"
@@ -61,7 +55,8 @@ HOGFLARE_QUERY_URL = "{query_origin}"
 HOGFLARE_QUERY_TOKEN = "test-query-token"
 POSTHOG_API_KEY = "{PROJECT}"
 HOGFLARE_REVIEWER_PASSWORD = "{PASSWORD}"
-"#
+"#,
+            entry.display()
         ),
     )?;
     let port = reserve_port()?;
@@ -93,7 +88,8 @@ HOGFLARE_REVIEWER_PASSWORD = "{PASSWORD}"
         StatusCode::FORBIDDEN
     );
     let releases = format!("http://127.0.0.1:{port}/analytics/api/releases");
-    let deployment = json!({"label":"checkout build"});
+    let marker_id = uuid::Uuid::new_v4().to_string();
+    let deployment = json!({"id":marker_id, "label":"checkout build"});
     assert_eq!(
         client
             .post(&releases)
@@ -103,12 +99,28 @@ HOGFLARE_REVIEWER_PASSWORD = "{PASSWORD}"
             .status(),
         StatusCode::UNAUTHORIZED
     );
-    let created = client
-        .post(&releases)
-        .basic_auth("reviewer", Some(PASSWORD))
-        .json(&deployment)
-        .send()
-        .await?;
+    let create = || {
+        client
+            .post(&releases)
+            .basic_auth("reviewer", Some(PASSWORD))
+            .json(&deployment)
+            .send()
+    };
+    let mut created = create().await?;
+    if created.status() == StatusCode::SERVICE_UNAVAILABLE {
+        let reason = created.text().await?;
+        if !reason.starts_with("Your worker restarted mid-request.") {
+            return Err(format!(
+                "Worker release creation returned 503: {reason}\n{}",
+                worker.logs()
+            )
+            .into());
+        }
+        // Wrangler automatically replays GET/HEAD after a dev reload. An
+        // idempotent POST can be retried once with the same deployment ID.
+        wait_for_health(port, &mut worker).await?;
+        created = create().await?;
+    }
     if created.status() != StatusCode::CREATED {
         return Err(format!(
             "Worker release creation returned {}: {}\n{}",
@@ -119,6 +131,7 @@ HOGFLARE_REVIEWER_PASSWORD = "{PASSWORD}"
         .into());
     }
     let result: Value = created.json().await?;
+    assert_eq!(result["id"], marker_id);
     assert_eq!(result["api_key"], PROJECT);
     assert_eq!(result["view"], "create");
     assert_eq!(
