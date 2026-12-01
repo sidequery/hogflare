@@ -246,7 +246,7 @@ async fn worker_persists_identity_insights_and_flag_revisions(
         .await?;
     assert_eq!(revision["revision"], 1);
     let settings = json!({"console_errors":true,"failed_requests":true,
-        "rule":{"path":"/checkout","flag":"worker-checkout","sample_percent":25}});
+        "rule":{"path":"/checkout","flag":"worker-checkout","sample_percent":12.5}});
     reviewer(client.put(format!("{base_url}/replay/api/capture-settings")))
         .json(&json!({"expected_revision":0,"settings":settings}))
         .send()
@@ -310,7 +310,7 @@ async fn worker_persists_identity_insights_and_flag_revisions(
         .error_for_status()?
         .json()
         .await?;
-    assert_eq!(sdk["sessionRecording"]["sampleRate"], 0.25);
+    assert_eq!(sdk["sessionRecording"]["sampleRate"], 0.125);
     assert_eq!(sdk["sessionRecording"]["linkedFlag"], "worker-checkout");
     let list: Value = reviewer(client.get(format!("{base_url}/analytics/api/insights")))
         .send()
