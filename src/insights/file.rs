@@ -24,6 +24,9 @@ impl InsightStore {
     pub(super) async fn execute(&self, project: &str, operation: Operation) -> io::Result<Output> {
         let dir = self.0.join(hex::encode(Sha256::digest(project.as_bytes())));
         tokio::task::spawn_blocking(move || match operation {
+            Operation::Dashboard(action) => {
+                dashboard(&dir.join("dashboards"), action).map(Output::Dashboard)
+            }
             Operation::Save(record) => {
                 fs::create_dir_all(&dir)?;
                 let temp = dir.join(format!(".{}.tmp", record.id));
@@ -51,6 +54,71 @@ impl InsightStore {
             Operation::List { cursor, limit } => list(&dir, cursor.as_deref(), limit),
         })
         .await?
+    }
+}
+
+fn dashboard(
+    dir: &Path,
+    action: super::dashboards::Action,
+) -> io::Result<super::dashboards::ResultBody> {
+    use super::dashboards::{page, Action, Dashboard, ResultBody};
+    let read_board = |id: &str| -> io::Result<Dashboard> {
+        Ok(serde_json::from_slice(&fs::read(dir.join(id))?)?)
+    };
+    match action {
+        Action::Open(id) => match read_board(&id) {
+            Ok(board) => Ok(ResultBody::Board(board)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(ResultBody::Missing),
+            Err(e) => Err(e),
+        },
+        Action::List { cursor, limit } => {
+            let entries = match fs::read_dir(dir) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    return Ok(page(Vec::new(), limit))
+                }
+                Err(e) => return Err(e),
+            };
+            let mut ids = Vec::new();
+            for entry in entries {
+                let id = entry?.file_name().to_string_lossy().into_owned();
+                if super::parse_id(&id).is_some() && cursor.as_ref().is_none_or(|bound| &id < bound)
+                {
+                    ids.push(id);
+                }
+            }
+            ids.sort_unstable_by(|a, b| b.cmp(a));
+            let boards = ids
+                .iter()
+                .take(limit + 1)
+                .map(|id| read_board(id))
+                .collect::<io::Result<_>>()?;
+            Ok(page(boards, limit))
+        }
+        Action::Write(board) => {
+            fs::create_dir_all(dir)?;
+            let lock = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(dir.join(".lock"))?;
+            lock.lock()?;
+            match read_board(&board.id) {
+                Ok(old) if old.revision.checked_add(1) == Some(board.revision) => {}
+                Ok(_) => return Ok(ResultBody::Conflict),
+                Err(e) if e.kind() == io::ErrorKind::NotFound && board.revision == 1 => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ResultBody::Missing),
+                Err(e) => return Err(e),
+            }
+            // Under the directory lock a replacement also recovers an interrupted write.
+            let tmp = dir.join(".pending");
+            let mut file = fs::File::create(&tmp)?;
+            serde_json::to_writer(&mut file, &board)?;
+            file.sync_all()?;
+            fs::rename(tmp, dir.join(&board.id))?;
+            fs::File::open(dir)?.sync_all()?;
+            Ok(ResultBody::Board(board))
+        }
     }
 }
 
@@ -102,6 +170,99 @@ mod tests {
         let app = routes().with_state(InsightStore(dir.into()));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         (base, server)
+    }
+
+    #[tokio::test]
+    async fn dashboards_reopen_with_ordered_tiles_and_reject_stale_or_foreign_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let (insights, server) = serve(dir.path()).await;
+        let base = insights.replace("/api/insights", "/api/dashboards");
+        let client = reqwest::Client::new();
+        let mut ids = Vec::new();
+        for name in ["Visits", "Signup", "Retention"] {
+            let record: Value = client
+                .post(&insights)
+                .query(&[("api_key", "a")])
+                .json(&json!({"name":name,"query":{"event_name":name}}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            ids.push(record["id"].as_str().unwrap().to_owned());
+        }
+        let draft = json!({"name":"Weekly usage","tiles":ids});
+        let created: Value = client
+            .post(&base)
+            .query(&[("api_key", "a")])
+            .json(&draft)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(created["tiles"], json!(ids));
+        assert_eq!(
+            client
+                .post(&base)
+                .query(&[("api_key", "b")])
+                .json(&draft)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+        let url = format!("{base}/{}", created["id"].as_str().unwrap());
+        assert_eq!(
+            client
+                .get(&url)
+                .query(&[("api_key", "b")])
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        ids.reverse();
+        let update = || {
+            client
+                .put(&url)
+                .query(&[("api_key", "a")])
+                .json(&json!({"revision":1,"name":"Reordered","tiles":ids}))
+                .send()
+        };
+        let (left, right) = tokio::join!(update(), update());
+        let mut statuses = [
+            left.unwrap().status().as_u16(),
+            right.unwrap().status().as_u16(),
+        ];
+        statuses.sort_unstable();
+        assert_eq!(statuses, [200, 409]);
+        server.abort();
+        let _ = server.await;
+        let (insights, server) = serve(dir.path()).await;
+        let page: Value = client
+            .get(insights.replace("/api/insights", "/api/dashboards"))
+            .query(&[("api_key", "a")])
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(page["dashboards"][0]["tiles"], json!(ids));
+        assert_eq!(page["dashboards"][0]["revision"], 2);
+        server.abort();
+        let _ = server.await;
     }
 
     #[tokio::test]

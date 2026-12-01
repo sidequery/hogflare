@@ -15,6 +15,7 @@ It is built for teams that want PostHog-compatible analytics primitives in their
 - Feature flags and remote config with a reviewer interface for evaluating drafts, publishing changes, and restoring revisions
 - Error tracking with an issues inbox, occurrence stacks, release-specific source maps, replay links, and issue status
 - Product analytics with event and property filters, period comparisons, shareable saved insights, and drill-down to contributing sessions
+- Project dashboards that arrange saved insights into ordered tiles, with a shared date range and links to contributing sessions
 - Session replay: PostHog recording ingestion and playback plus an R2 SQL-backed explorer for sessions, event search, funnels, friction signals, and person journeys
 - Warehouse output: event rows and person snapshots in R2 Data Catalog-backed Iceberg/Parquet tables
 - Cloudflare-native enrichment: IP, geo, colo, ASN, and related request metadata

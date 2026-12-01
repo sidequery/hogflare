@@ -3105,18 +3105,6 @@
         runSearch(options);
       }
 
-      async function requestJson(path, params, options = {}) {
-        const query = params?.toString();
-        const response = await fetch(query ? `${path}?${query}` : path, options);
-        if (response.ok) return response.json();
-        const fallback = response.status === 401 || response.status === 403
-          ? "Sign in with project reviewer access, then retry."
-          : `Request failed (HTTP ${response.status}).`;
-        const body = await response.json().catch(() => ({}));
-        const error = new Error(typeof body.error === "string" ? body.error : fallback);
-        error.status = response.status;
-        throw error;
-      }
 
       function cancelAnalyticsRequests() {
         state.analyticsRequestId += 1;

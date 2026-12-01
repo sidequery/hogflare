@@ -63,7 +63,43 @@ async function qualify() {
     await page.goBack();
     await point.waitFor();
     assert.equal(new URL(page.url()).searchParams.get("insight"), insightId);
-    return { saved_insight: insightId, contributor: "matched", replay_anchor_ms: expectedAnchor };
+    const tileIds = [insightId];
+    for (const [name, metric] of [["Event volume", "events.capture_events"], ["Unique people", "events.unique_users"]]) {
+      const response = await page.request.post(new URL("/analytics/api/insights", host).href, {data: {
+        name, query: {event_name:eventName, metric, date_preset:"7d", granularity:"day"}
+      }});
+      assert.equal(response.status(), 201);
+      tileIds.push((await response.json()).id);
+    }
+    await page.goto(new URL("/dashboards", host).href);
+    await page.getByRole("button", { name: "New dashboard" }).click();
+    await page.getByLabel("Dashboard name").fill("Qualification overview");
+    for (const id of tileIds) {
+      await page.getByLabel("Saved insight").selectOption(id);
+      await page.getByRole("button", {name:"Add insight"}).click();
+    }
+    await page.getByRole("button", {name:"Move Event volume up"}).click();
+    await page.getByRole("button", {name:"Save dashboard"}).click();
+    await page.waitForURL("**/dashboards?id=*");
+    const dashboardId = new URL(page.url()).searchParams.get("id");
+    const utcDay = target.searchParams.get("event_at").slice(0,10);
+    await page.getByLabel("From (UTC)").fill(utcDay);
+    await page.getByLabel("Through (UTC)").fill(utcDay);
+    await page.getByRole("button", {name:"Apply range"}).click();
+    await page.reload();
+    await page.getByRole("button", {name:"Explore contributors"}).nth(2).waitFor();
+    assert.deepEqual(await page.locator("article h2").allTextContents(), ["Event volume",title,"Unique people"]);
+    const tile = page.getByRole("article").filter({has:page.getByRole("heading", {name:title})});
+    assert.equal(await tile.locator(".measure").innerText(), "1");
+    await tile.getByRole("button", {name:"Explore contributors"}).click();
+    const recording = page.getByRole("link", {name:"View session · "+eventName});
+    const boardTarget = new URL(await recording.getAttribute("href"),host);
+    assert.equal(boardTarget.searchParams.get("session_id"), run);
+    assert.equal(boardTarget.searchParams.get("event_at"), target.searchParams.get("event_at"));
+    await recording.click();
+    await page.locator("#player iframe").waitFor({state:"attached"});
+    await page.waitForFunction(expected => Number(new URLSearchParams(location.search).get("at_ms")) === expected, expectedAnchor);
+    return { saved_insight: insightId, dashboard: dashboardId, ordered_tiles: 3, contributor: "matched", replay_anchor_ms: expectedAnchor };
   } finally {
     await browser.close();
   }
