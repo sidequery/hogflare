@@ -23,6 +23,9 @@ test("author, explore and reopen a project insight", async () => {
     let degraded = false;
     let readinessChecks = 0;
     let apiEnabled = false;
+    let finishMarkerRequest;
+    const firstMarkerRequest = new Promise(resolve => { finishMarkerRequest = resolve; });
+    const marker = {id:"flag-2", kind:"rollback", label:"Flag rollback · r2", flags:["checkout"], at:"2026-05-12T03:00:00Z"};
     page.on("pageerror", error => uncaught.push(error.message));
     await page.route("**/*", async route => {
       const url = new URL(route.request().url());
@@ -30,7 +33,11 @@ test("author, explore and reopen a project insight", async () => {
       if (url.pathname === "/static/reviewer.css") return route.fulfill({contentType:"text/css", body:css});
       if (url.pathname === "/static/insights-ui.js") return route.fulfill({contentType:"text/javascript", body:js});
       if (url.pathname === "/static/release-ui.js") return route.fulfill({contentType:"text/javascript", body:releaseJs});
-      if (url.pathname === "/analytics/api/releases") return route.fulfill({json:{markers:[{id:"flag-2",kind:"rollback",label:"Flag rollback · r2",flags:["checkout"],at:"2026-05-12T03:00:00Z"}]}});
+      if (url.pathname === "/analytics/api/releases") {
+        if (route.request().method() === "POST") return route.fulfill({status:201, json:{...marker, ...route.request().postDataJSON()}});
+        await firstMarkerRequest;
+        return route.fulfill({json:{markers:[marker]}});
+      }
       if (url.pathname === "/analytics/api/releases/flag-2/impact") {
         expect(url.searchParams.get("flag")).toBe("checkout");
         return route.fulfill({json:{
@@ -87,6 +94,9 @@ test("author, explore and reopen a project insight", async () => {
       return route.abort();
     });
     await page.goto("http://hogflare.test/analytics?date_from=2026-05-11T12%3A00%3A00Z&date_to=2026-05-13T00%3A00%3A00Z");
+    await page.getByRole("button", {name:/Explore 2026-05-11 UTC/}).waitFor();
+    await page.waitForSelector(".chart-overview[aria-busy=false]");
+    finishMarkerRequest();
     await page.getByRole("button", {name:"Inspect release Flag rollback · r2 · checkout"}).click();
     const impact = page.getByRole("dialog", {name:"Flag rollback · r2 · checkout"});
     await impact.getByText("3 converted / 5 eligible sessions (60%)").waitFor();
@@ -94,6 +104,18 @@ test("author, explore and reopen a project insight", async () => {
     expect(await impact.getByRole("link", {name:"TypeError"}).getAttribute("href")).toBe("/errors?issue=new-issue");
     expect(await impact.getByRole("link", {name:"s4"}).getAttribute("href")).toContain("session_id=s4");
     await impact.getByRole("button", {name:"Close"}).click();
+    async function markDeployment() {
+      await page.getByRole("button", {name:"Mark deployment"}).click();
+      await page.getByLabel("Release name").fill("Checkout deploy");
+      const refreshed = page.waitForRequest(req => req.url().includes("/api/releases?") && req.method() === "GET");
+      await page.getByRole("button", {name:"Save deployment"}).click();
+      const params = new URL((await refreshed).url()).searchParams;
+      await page.getByRole("dialog", {name:/Checkout deploy/}).getByRole("button", {name:"Close"}).click();
+      return params;
+    }
+    const customRange = await markDeployment();
+    expect(customRange.get("date_from")).toBe("2026-05-11T12:00:00.000Z");
+    expect(customRange.get("date_to")).toBe("2026-05-13T00:00:00.000Z");
     await page.getByRole("button", {name:"All events · Total events"}).click();
     const editor = page.getByRole("dialog", {name:"Edit insight"});
     await editor.getByLabel("Event", {exact:true}).fill("Workspace Created");
@@ -152,6 +174,10 @@ test("author, explore and reopen a project insight", async () => {
     expect(await page.locator("#activeTitle").innerText()).toBe("Paid workspace adoption");
     await page.getByLabel("Date range", {exact:true}).last().click();
     await page.getByRole("button", {name:"Past 7d", exact:true}).click();
+    await page.waitForSelector(".chart-overview[aria-busy=false]");
+    await page.clock.setFixedTime(new Date("2027-01-05T09:00:00Z"));
+    const relativeRange = await markDeployment();
+    expect(relativeRange.get("date_to")).toBe("2027-01-05T09:00:00.000Z");
     await page.getByRole("button", {name:"Save insight", exact:true}).click();
     await page.getByLabel("Insight name").fill("Weekly adoption");
     await page.getByRole("button", {name:"Save", exact:true}).click();

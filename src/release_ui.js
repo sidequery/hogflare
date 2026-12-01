@@ -34,6 +34,7 @@ function showDeploymentForm() {
         body:JSON.stringify({label:label.value.trim(), at:new Date(time.value).toISOString()}),
       });
       dialog.close();
+      if (insightRelativePreset) refreshDatePresetRange(insightRelativePreset);
       requestAnalyticsSearch();
       showReleaseImpact(marker);
     } catch (error) {

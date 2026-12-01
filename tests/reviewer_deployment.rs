@@ -226,6 +226,21 @@ for line in sys.stdin:
     assert_eq!(impact["at"], listed["markers"][0]["at"]);
     assert_eq!(impact["conversion_event"], "signup");
     assert_eq!(impact["api_key"], PROJECT);
+    let deployment_impact: Value = reviewer(client.get(format!(
+        "{releases}/00112233445566778899AABBCCDDEEFF/impact"
+    )))
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(
+        deployment_impact["id"],
+        "00112233-4455-6677-8899-aabbccddeeff"
+    );
 
     let readiness = client
         .get(format!("{app_url}/analytics/api/readiness"))

@@ -158,7 +158,9 @@ async fn impact(
             Ok(time) => parameters["at"] = json!(time),
             Err(err) => return err.into_response(),
         }
-    } else if uuid::Uuid::parse_str(&id).is_err() {
+    } else if let Ok(deployment_id) = uuid::Uuid::parse_str(&id) {
+        parameters["id"] = json!(deployment_id);
+    } else {
         return error(StatusCode::NOT_FOUND, "Unknown release marker.");
     }
     match query(&state, &args.api_key, parameters).await {

@@ -2494,11 +2494,15 @@
 
       function applyDatePreset(preset, search = true) {
         insightRelativePreset = preset;
+        refreshDatePresetRange(preset);
+        setGranularityForDatePreset(preset);
+        setDatePresetState(preset);
+        if (search) requestSearchForCurrentMode();
+      }
+
+      function refreshDatePresetRange(preset) {
         if (preset === "max") {
           setDateRange(null, null);
-          setGranularityForDatePreset(preset);
-          setDatePresetState("max");
-          if (search) requestSearchForCurrentMode();
           return;
         }
         const to = new Date();
@@ -2527,9 +2531,6 @@
           return;
         }
         setDateRange(from, to);
-        setGranularityForDatePreset(preset);
-        setDatePresetState(preset);
-        if (search) requestSearchForCurrentMode();
       }
 
       function setDatePresetState(preset) {
@@ -3163,9 +3164,12 @@
               if (requestId !== state.analyticsRequestId) return;
               mergeAnalyticsPanel(panel, body);
               if (panel === "series") {
-                const result = await readReleaseMarkers(body, params, controller.signal);
-                if (requestId !== state.analyticsRequestId) return;
-                releaseMarkers = result;
+                readReleaseMarkers(body, params, controller.signal).then(result => {
+                  if (requestId !== state.analyticsRequestId || controller.signal.aborted) return;
+                  releaseMarkers = result;
+                  const trend = els.player.querySelector(".chart-overview > .trend-panel");
+                  if (trend) trend.replaceWith(renderSeriesPanel(state.charts));
+                });
               }
             } catch (error) {
               if (error?.name === "AbortError" || requestId !== state.analyticsRequestId) return;
@@ -3926,7 +3930,7 @@
         const series = charts?.series || [];
         const config = seriesConfig(charts);
         const panel = document.createElement("section");
-        panel.className = "chart-panel";
+        panel.className = "chart-panel trend-panel";
         panel.classList.toggle("is-pending", state.analyticsPendingPanels.has("series"));
         panel.setAttribute("aria-label", `${grainLabel(charts?.focus?.granularity)} trend`);
 
