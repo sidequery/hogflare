@@ -781,6 +781,11 @@ async fn posthog_compatibility_endpoints_forward_events() -> Result<(), Box<dyn 
     let config_body: Value = config_response.json().await?;
     assert_eq!(config_body["token"], "phc_body_token");
     assert_eq!(config_body["analytics"]["endpoint"], "/e/");
+    assert_eq!(
+        config_body["sessionRecording"]["consoleLogRecordingEnabled"],
+        false
+    );
+    assert!(config_body["sessionRecording"]["networkPayloadCapture"].is_null());
     assert_eq!(config_body["autocaptureExceptions"], true);
     assert_eq!(config_body["errorTracking"]["autocaptureExceptions"], true);
     assert_eq!(
@@ -845,7 +850,9 @@ async fn posthog_compatibility_endpoints_forward_events() -> Result<(), Box<dyn 
             "$session_id": "session-abc",
             "$window_id": "window-abc",
             "$snapshot_data": [
-                {"type": 1, "timestamp": 1700000000000_i64, "data": {"href": "https://example.test"}}
+                {"type": 1, "timestamp": 1700000000000_i64, "data": {"href": "https://example.test"}},
+                {"type": 6, "timestamp": 1700000000001_i64, "data":{"plugin":"rrweb/console@1","payload":{"level":"error","payload":["private"]}}},
+                {"type": 6, "timestamp": 1700000000002_i64, "data":{"plugin":"rrweb/network@1","payload":{"requests":[{"status":503,"method":"GET","name":"/private"}]}}}
             ],
             "$snapshot_bytes": 123,
             "$lib": "web",
@@ -876,6 +883,13 @@ async fn posthog_compatibility_endpoints_forward_events() -> Result<(), Box<dyn 
         "https://example.test"
     );
     assert_eq!(session_events[0]["api_key"], "phc_session_chunk");
+    assert_eq!(
+        session_events[0]["properties"]["$snapshot_items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 
     let compressed_payload = json!([
         {

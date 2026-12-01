@@ -2323,6 +2323,35 @@ fn apply_session_summary_filters(
     }
 }
 
+pub(crate) fn filter_legacy_diagnostics(
+    data: &mut Value,
+    settings: &crate::replay_controls::Settings,
+) {
+    let Some(mut extracted) = extract_rrweb_events(data) else {
+        return;
+    };
+    if !crate::replay_controls::filter_diagnostics(&mut extracted.events, settings) {
+        return;
+    }
+    // All supported legacy envelopes are decoded above. Replace their event
+    // carrier and preserve the metadata used by historical session lookups.
+    let mut safe = serde_json::json!({"events":extracted.events});
+    for key in [
+        "metadata",
+        "session_id",
+        "sessionId",
+        "$session_id",
+        "window_id",
+        "$window_id",
+        "distinct_id",
+    ] {
+        if let Some(field) = data.get_mut(key) {
+            safe[key] = field.take();
+        }
+    }
+    *data = safe;
+}
+
 fn extract_rrweb_events(value: &Value) -> Option<ExtractedReplayEvents> {
     if let Value::String(raw) = value {
         return extract_rrweb_events(&serde_json::from_str(raw).ok()?);
@@ -2516,6 +2545,30 @@ fn activity_for_event(index: usize, event: &Value, start: i64) -> Option<ReplayA
             "Page context".to_string(),
             url.clone().or_else(|| string_pointer(event, "/data/href")),
         ),
+        5 if event.pointer("/data/tag").and_then(Value::as_str)
+            == Some("hogflare/console-error") =>
+        {
+            (
+                "console_error",
+                "Console error".into(),
+                string_pointer(event, "/data/payload/message"),
+            )
+        }
+        5 if event.pointer("/data/tag").and_then(Value::as_str)
+            == Some("hogflare/network-error") =>
+        {
+            let request = event.pointer("/data/payload")?;
+            let method = request["method"].as_str()?;
+            let path = request["path"].as_str()?;
+            let status = match request["status"].as_u64()? {
+                0 => "Network failure".to_owned(),
+                code => format!("HTTP {code}"),
+            };
+            let detail = request["duration_ms"]
+                .as_u64()
+                .map_or_else(|| status.clone(), |ms| format!("{status} · {ms} ms"));
+            ("failed_request", format!("{method} {path}"), Some(detail))
+        }
         5 => (
             "custom",
             string_pointer(event, "/data/tag").unwrap_or_else(|| "Custom marker".to_string()),
@@ -3228,6 +3281,18 @@ mod tests {
             .timeline
             .iter()
             .any(|item| item.detail.contains("raw_object")));
+    }
+
+    #[test]
+    fn strips_legacy_diagnostics_without_losing_session_lookup_metadata() {
+        let chunk = BASE64_STANDARD.encode(br#"[{"type":4,"timestamp":1,"data":{}},{"type":6,"timestamp":2,"data":{"plugin":"rrweb/console@1","payload":{"level":"error","payload":["secret"]}}}]"#);
+        let mut data =
+            json!({"chunk":chunk, "sessionId":"legacy", "metadata":{"distinct_id":"buyer"}});
+        filter_legacy_diagnostics(&mut data, &Default::default());
+        assert_eq!(data["sessionId"], "legacy");
+        assert_eq!(data["metadata"]["distinct_id"], "buyer");
+        assert_eq!(data["events"], json!([{"type":4,"timestamp":1,"data":{}}]));
+        assert!(data.get("chunk").is_none());
     }
 
     #[test]

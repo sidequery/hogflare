@@ -1673,10 +1673,14 @@
       }
       .replay-mode .rail { grid-column: 1; }
       .replay-mode .rail-content { grid-template-rows: minmax(0,1fr); }
-      .replay-mode .rail-body { grid-template-rows: auto auto minmax(0,1fr); }
+      .replay-mode .rail-body { grid-template-rows: auto auto auto minmax(0,1fr); }
       .replay-mode .result-controls { padding: 10px; }
       .replay-mode .result-controls:has(.mode-options.is-hidden) { display: none; }
-      .replay-mode .rail-body:has(.mode-options.is-hidden) { grid-template-rows: auto minmax(0,1fr); }
+      .replay-mode .rail-body:has(.mode-options.is-hidden) { grid-template-rows: auto auto minmax(0,1fr); }
+      #captureSettingsForm fieldset { border: 0; padding: 0; margin: 0; }
+      #captureSettingsForm input[type=checkbox] { width: auto; min-height: 0; }
+      #captureRuleFields:not([hidden]) { display: grid; gap: 6px; }
+      #captureSettings[open] { max-height: 48vh; overflow-y: auto; }
       .replay-mode .replay-filters { border-bottom: 1px solid var(--replay-edge); }
       .replay-mode .replay-filters summary {
         display: flex;
@@ -1919,6 +1923,23 @@
             </div>
           </form>
           </details>
+          <details class="replay-filters" id="captureSettings">
+            <summary>Capture settings</summary>
+            <form class="filters" id="captureSettingsForm">
+              <fieldset class="field wide" disabled>
+                <label><input type="checkbox" name="console_errors" /> Console errors</label>
+                <label><input type="checkbox" name="failed_requests" /> Failed network requests</label>
+                <label><input type="checkbox" name="rule_enabled" /> Limit recordings by URL and flag</label>
+                <div id="captureRuleFields" hidden>
+                  <label>URL path and descendants <input name="path" placeholder="/checkout" /></label>
+                  <label>Enabled flag key <input name="flag" placeholder="checkout" /></label>
+                  <label>Sample of matching sessions (%) <input type="number" name="sample" min="0" max="100" step="any" value="100" /></label>
+                </div>
+                <button class="button secondary" type="submit">Save settings</button>
+              </fieldset>
+              <span class="field wide" role="status"></span>
+            </form>
+          </details>
 
           <section class="result-controls" id="resultControls" aria-label="Replay result controls">
             <div class="mode-options" id="modeOptions">
@@ -2128,6 +2149,57 @@
     <script src="/static/insights-ui.js"></script>
     <script src="/static/release-ui.js"></script>
     <script>
+      (() => {
+        const panel = document.getElementById("captureSettings");
+        const form = document.getElementById("captureSettingsForm");
+        const fields = form.elements;
+        const fieldset = form.querySelector("fieldset");
+        const status = form.querySelector('[role="status"]');
+        const ruleFields = document.getElementById("captureRuleFields");
+        let revision;
+        function showRule() {
+          ruleFields.hidden = !fields.rule_enabled.checked;
+          for (const input of ruleFields.querySelectorAll("input")) input.required = !ruleFields.hidden;
+        }
+        fields.rule_enabled.onchange = showRule;
+        async function request(options) {
+          const response = await fetch("/replay/api/capture-settings", options);
+          const body = await response.json();
+          if (!response.ok) throw new Error(body.error || "Could not access capture settings.");
+          revision = body.revision;
+          fields.failed_requests.checked = body.settings.failed_requests;
+          fields.console_errors.checked = body.settings.console_errors;
+          const rule = body.settings.rule;
+          fields.rule_enabled.checked = !!rule;
+          fields.path.value = rule?.path || "/checkout";
+          fields.flag.value = rule?.flag || "";
+          fields.sample.value = rule?.sample_percent ?? 100;
+          showRule();
+          fieldset.disabled = !body.writable;
+          status.textContent = !body.writable ? "A persistent project store is required to save settings." : options ? "Capture settings saved." : "";
+        }
+        panel.addEventListener("toggle", () => {
+          if (panel.open) {
+            fieldset.disabled = true;
+            request().catch(error => status.textContent = error.message);
+          }
+        });
+        form.onsubmit = async event => {
+          event.preventDefault();
+          const rule = fields.rule_enabled.checked ? {
+            path: fields.path.value, flag: fields.flag.value, sample_percent: Number(fields.sample.value)
+          } : null;
+          fieldset.disabled = true;
+          try {
+            await request({method:"PUT", headers:{"Content-Type":"application/json"},body:JSON.stringify({
+              expected_revision:revision, settings:{console_errors:fields.console_errors.checked, failed_requests:fields.failed_requests.checked, rule}
+            })});
+          } catch (error) {
+            status.textContent = error.message;
+            fieldset.disabled = false;
+          }
+        };
+      })();
       const els = {
         app: document.getElementById("app"),
         filters: document.getElementById("filters"),
@@ -4381,15 +4453,24 @@
 
       function renderActivity(activity) {
         const events = state.sessionPayload?.product_events || [];
+        const diagnostic = item => ["console_error", "failed_request"].includes(item.kind);
+        const diagnostics = activity.filter(diagnostic);
+        activity = activity.filter(item => !diagnostic(item));
         const canSeek = state.sessionPayload?.availability !== "incomplete" && state.sessionPayload?.events?.length > 0;
         els.timelineLabel.textContent = "Activity timeline";
         els.activity.replaceChildren();
-        els.activityCount.textContent = String(events.length || activity.length);
-        if (!events.length && !activity.length) {
+        els.activityCount.textContent = String(events.length + diagnostics.length || activity.length);
+        if (!events.length && !activity.length && !diagnostics.length) {
           renderTimelineEmpty("No activity", "No events were captured in this recording.");
           return;
         }
-        for (const event of events) {
+        for (const event of [...events, ...diagnostics].sort((a,b) => a.replay_anchor_ms - b.replay_anchor_ms)) {
+          if (diagnostic(event)) {
+            const row = appendTimelineRow(formatOffset(event.replay_anchor_ms), event.label, event.detail || "", () => seekPlayer(event.replay_anchor_ms));
+            row.disabled = !canSeek;
+            row.dataset.offset = event.replay_anchor_ms;
+            continue;
+          }
           const label = event.event === "$exception"
             ? event.properties?.find((property) => property.key === "$exception_message")?.value || "Exception"
             : event.event;

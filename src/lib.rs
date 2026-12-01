@@ -17,6 +17,7 @@ pub mod pipeline;
 pub mod product_analytics;
 mod releases;
 pub mod replay;
+mod replay_controls;
 pub mod reviewer;
 mod sourcemaps;
 pub mod ui;
@@ -672,6 +673,10 @@ fn router(state: AppState) -> Router {
         .route("/replay", get(app_ui))
         .route("/replay/", get(app_ui))
         .route("/replay/api/sessions", get(replay_sessions))
+        .route(
+            "/replay/api/capture-settings",
+            get(replay_controls::current).put(replay_controls::save),
+        )
         .route("/replay/api/events", get(replay_events))
         .route("/replay/api/event-catalog", get(replay_event_catalog))
         .route("/replay/api/funnels", get(replay_funnels))
@@ -1492,7 +1497,7 @@ async fn decide(
     response.config.api_token = api_key;
     response.feature_flags = feature_flags;
     response.feature_flag_payloads = feature_flag_payloads;
-    response.session_recording = decide_session_recording_config(&state);
+    response.session_recording = session_recording_remote_config(&state).await?;
 
     Ok(Json(response))
 }
@@ -1535,7 +1540,7 @@ async fn flags(
     let evaluated_at = Utc::now().timestamp_millis();
 
     if include_config {
-        session_recording = Some(decide_session_recording_config(&state));
+        session_recording = Some(session_recording_remote_config(&state).await?);
         supported_compression = vec!["gzip".to_string(), "gzip-js".to_string()];
     }
 
@@ -1550,18 +1555,6 @@ async fn flags(
         supported_compression,
     })
     .into_response())
-}
-
-fn decide_session_recording_config(state: &AppState) -> Value {
-    let Some(endpoint) = state.session_recording_endpoint.as_ref() else {
-        return Value::Bool(false);
-    };
-
-    json!({
-        "endpoint": endpoint,
-        "consoleLogRecordingEnabled": true,
-        "proxy": true
-    })
 }
 
 #[cfg_attr(target_arch = "wasm32", worker::send)]
@@ -1613,7 +1606,7 @@ async fn remote_config_response(state: &AppState, token: &str) -> Result<Value, 
             "suppressionRules": []
         },
         "logs": { "captureConsoleLogs": false },
-        "sessionRecording": session_recording_remote_config(state),
+        "sessionRecording": session_recording_remote_config(state).await?,
         "heatmaps": false,
         "conversations": false,
         "surveys": false,
@@ -1635,30 +1628,16 @@ async fn exception_autocapture_js() -> impl IntoResponse {
 const EXCEPTION_AUTOCAPTURE_JS: &str =
     include_str!("../assets/vendor/posthog-exception-autocapture-1.373.4.js");
 
-fn session_recording_remote_config(state: &AppState) -> Value {
+async fn session_recording_remote_config(state: &AppState) -> Result<Value, AppError> {
     let Some(endpoint) = state.session_recording_endpoint.as_ref() else {
-        return Value::Bool(false);
+        return Ok(Value::Bool(false));
     };
-
-    json!({
-        "endpoint": endpoint,
-        "consoleLogRecordingEnabled": true,
-        "recorderVersion": "v2",
-        "sampleRate": null,
-        "minimumDurationMilliseconds": null,
-        "networkPayloadCapture": null,
-        "recordCanvas": false,
-        "canvasFps": null,
-        "canvasQuality": null,
-        "scriptConfig": { "script": "posthog-recorder" },
-        "version": 1,
-        "urlTriggers": [],
-        "urlBlocklist": [],
-        "eventTriggers": [],
-        "triggerMatchType": null,
-        "masking": null,
-        "linkedFlag": null
-    })
+    Ok(state
+        .flag_control
+        .replay_config()
+        .await?
+        .1
+        .remote_config(endpoint))
 }
 
 #[cfg_attr(target_arch = "wasm32", worker::send)]
@@ -1671,10 +1650,16 @@ async fn session_recording(
     let sent_at = payload.sent_at.clone();
     let items = expand_session_recording_values(payload.items)?;
     let mut events = Vec::new();
+    let (_, settings) = state.flag_control.replay_config().await?;
 
     for item in items {
-        let normalized = normalize_session_recording(item)?;
+        let mut normalized = normalize_session_recording(item)?;
         state.check_ingest_key(normalized.api_key.as_deref())?;
+        if let Some(items) = normalized.properties["$snapshot_items"].as_array_mut() {
+            replay_controls::filter_diagnostics(items, &settings);
+        } else if let Some(data) = normalized.properties.get_mut("data") {
+            replay::filter_legacy_diagnostics(data, &settings);
+        }
         let snapshot = state
             .person_store
             .get_snapshot(&normalized.distinct_id)

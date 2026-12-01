@@ -245,6 +245,13 @@ async fn worker_persists_identity_insights_and_flag_revisions(
         .json()
         .await?;
     assert_eq!(revision["revision"], 1);
+    let settings = json!({"console_errors":true,"failed_requests":true,
+        "rule":{"path":"/checkout","flag":"worker-checkout","sample_percent":25}});
+    reviewer(client.put(format!("{base_url}/replay/api/capture-settings")))
+        .json(&json!({"expected_revision":0,"settings":settings}))
+        .send()
+        .await?
+        .error_for_status()?;
 
     shutdown_wrangler(&mut wrangler).await;
     cleanup_wrangler(&mut wrangler).await;
@@ -289,6 +296,22 @@ async fn worker_persists_identity_insights_and_flag_revisions(
         .await?;
     assert_eq!(next["dashboards"], json!([board]));
     assert!(next["next_cursor"].is_null());
+    let capture: Value = reviewer(client.get(format!("{base_url}/replay/api/capture-settings")))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(capture["settings"], settings);
+    let sdk: Value = client
+        .get(format!("{base_url}/array/{PROJECT}/config"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(sdk["sessionRecording"]["sampleRate"], 0.25);
+    assert_eq!(sdk["sessionRecording"]["linkedFlag"], "worker-checkout");
     let list: Value = reviewer(client.get(format!("{base_url}/analytics/api/insights")))
         .send()
         .await?
@@ -424,6 +447,7 @@ POSTHOG_API_KEY = "{PROJECT}"
 HOGFLARE_REVIEWER_PASSWORD = "{PASSWORD}"
 HOGFLARE_LIFECYCLE_TOKEN = "{OPERATOR}"
 HOGFLARE_IMPORT_TOKEN = "worker-import-test"
+POSTHOG_SESSION_RECORDING_ENDPOINT = "/s/"
 
 [[durable_objects.bindings]]
 {bindings}

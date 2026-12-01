@@ -90,6 +90,7 @@ jobs:
       - name: Qualify capture, warehouse, charts, and replay through the query tier
         run: |
           cargo build --locked --bin hogflare --bin query_service
+          bun tests/js_client/replay_capture_controls.js
           uv run --script scripts/verify_deployment_local.py --browser-check --requests 5 --items 4 --reads 2
 
       - name: Verify current Python SDK capture
