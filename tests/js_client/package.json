@@ -7,7 +7,8 @@
   "dependencies": {
     "jsdom": "^24.0.0",
     "posthog-js": "^1.373.4",
-    "posthog-node": "^5.34.1"
+    "posthog-node": "^5.34.1",
+    "posthog-node-v6": "npm:posthog-node@6.2.1"
   },
   "devDependencies": {
     "fflate": "0.4.8",

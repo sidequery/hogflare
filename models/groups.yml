@@ -15,7 +15,12 @@ models:
           group_properties,
           extra,
           api_key
-        from {{ events_table }}
+        from (
+          select * from {{ events_table }}
+          qualify uuid is null or row_number() over (
+            partition by team_id, api_key, uuid order by created_at, timestamp
+          ) = 1
+        ) warehouse_events
         where coalesce(timestamp, created_at) is not null
       ),
       event_groups as (

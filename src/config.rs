@@ -9,6 +9,7 @@ use url::Url;
 use crate::feature_flags::FeatureFlagStore;
 use crate::product_analytics::ProductAnalyticsConfig;
 use crate::replay::{ReplayConfig, ReplayConfigError};
+use crate::reviewer::ReviewerAccess;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -21,6 +22,8 @@ pub struct Config {
     pub posthog_team_id: Option<i64>,
     pub posthog_group_types: [Option<String>; 5],
     pub posthog_project_api_key: Option<String>,
+    pub reviewer: ReviewerAccess,
+    pub import_token: Option<String>,
     pub session_recording_endpoint: Option<String>,
     pub replay: Option<ReplayConfig>,
     pub analytics: Option<ProductAnalyticsConfig>,
@@ -43,6 +46,8 @@ pub enum ConfigError {
     InvalidTeamId { value: String, message: String },
     #[error("failed to parse HOGFLARE_FEATURE_FLAGS: {0}")]
     InvalidFeatureFlags(String),
+    #[error("{0}")]
+    InvalidSetting(&'static str),
     #[error(transparent)]
     Replay(#[from] ReplayConfigError),
 }
@@ -133,6 +138,12 @@ impl Config {
         };
 
         let posthog_project_api_key = env.var("POSTHOG_API_KEY").ok().map(|v| v.to_string());
+        let reviewer = reviewer_access(
+            posthog_project_api_key.as_deref(),
+            worker_secret_or_var_any(env, &["HOGFLARE_REVIEWER_PASSWORD"]),
+            false,
+        )?;
+        let import_token = worker_secret_or_var_any(env, &["HOGFLARE_IMPORT_TOKEN"]);
         let session_recording_endpoint = env
             .var("POSTHOG_SESSION_RECORDING_ENDPOINT")
             .ok()
@@ -175,6 +186,8 @@ impl Config {
             posthog_team_id,
             posthog_group_types,
             posthog_project_api_key,
+            reviewer,
+            import_token,
             session_recording_endpoint,
             replay,
             analytics,
@@ -271,6 +284,18 @@ impl Config {
         };
 
         let posthog_project_api_key = env::var("POSTHOG_API_KEY").ok();
+        let local_review = env::var("HOGFLARE_ALLOW_LOCAL_REVIEW").as_deref() == Ok("1");
+        if local_review && !address.ip().is_loopback() {
+            return Err(ConfigError::InvalidSetting(
+                "HOGFLARE_ALLOW_LOCAL_REVIEW requires APP_ADDR to bind a loopback address",
+            ));
+        }
+        let reviewer = reviewer_access(
+            posthog_project_api_key.as_deref(),
+            env::var("HOGFLARE_REVIEWER_PASSWORD").ok(),
+            local_review,
+        )?;
+        let import_token = env::var("HOGFLARE_IMPORT_TOKEN").ok();
         let session_recording_endpoint = env::var("POSTHOG_SESSION_RECORDING_ENDPOINT").ok();
         let replay = replay_config_from_env()?;
         let analytics = analytics_config_from_env()?;
@@ -297,6 +322,8 @@ impl Config {
             posthog_team_id,
             posthog_group_types,
             posthog_project_api_key,
+            reviewer,
+            import_token,
             session_recording_endpoint,
             replay,
             analytics,
@@ -305,6 +332,31 @@ impl Config {
             feature_flags,
         })
     }
+}
+
+fn reviewer_access(
+    project: Option<&str>,
+    password: Option<String>,
+    local: bool,
+) -> Result<ReviewerAccess, ConfigError> {
+    if password.is_none() && !local {
+        return Ok(ReviewerAccess::Disabled);
+    }
+    let project = project
+        .filter(|v| !v.trim().is_empty())
+        .ok_or(ConfigError::MissingVar("POSTHOG_API_KEY"))?
+        .to_string();
+    if let Some(password) = password {
+        if password.trim().is_empty() {
+            return Err(ConfigError::InvalidSetting(
+                "HOGFLARE_REVIEWER_PASSWORD must not be empty",
+            ));
+        }
+        return Ok(ReviewerAccess::password(project, &password));
+    }
+    Ok(ReviewerAccess::Local {
+        project: Some(project),
+    })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -364,44 +416,45 @@ fn replay_config_from_worker_env(env: &worker::Env) -> Result<Option<ReplayConfi
 fn analytics_config_from_worker_env(
     env: &worker::Env,
 ) -> Result<Option<ProductAnalyticsConfig>, ConfigError> {
-    let account_id = worker_var_any(
-        env,
-        &[
-            "HOGFLARE_ANALYTICS_ACCOUNT_ID",
-            "HOGFLARE_REPLAY_ACCOUNT_ID",
-        ],
-    );
-    let bucket_name = worker_var_any(
-        env,
-        &["HOGFLARE_ANALYTICS_BUCKET", "HOGFLARE_REPLAY_BUCKET"],
-    );
-    let auth_token = worker_secret_or_var_any(
-        env,
-        &[
-            "HOGFLARE_ANALYTICS_R2_SQL_TOKEN",
-            "HOGFLARE_REPLAY_R2_SQL_TOKEN",
-        ],
-    );
+    remote_analytics_config(
+        worker_var_any(env, &["HOGFLARE_QUERY_URL"]),
+        worker_secret_or_var_any(env, &["HOGFLARE_QUERY_TOKEN"]),
+    )
+}
 
-    let configured = account_id.is_some() || bucket_name.is_some() || auth_token.is_some();
-    if !configured {
+fn remote_analytics_config(
+    origin: Option<String>,
+    token: Option<String>,
+) -> Result<Option<ProductAnalyticsConfig>, ConfigError> {
+    if origin.is_none() && token.is_none() {
         return Ok(None);
     }
-
-    let events_table = worker_var_any(
-        env,
-        &[
-            "HOGFLARE_ANALYTICS_EVENTS_TABLE",
-            "HOGFLARE_REPLAY_EVENTS_TABLE",
-        ],
+    let invalid = ConfigError::InvalidSetting(
+        "HOGFLARE_QUERY_URL must be an HTTPS origin (HTTP allowed only on loopback)",
     );
-
-    Ok(Some(ProductAnalyticsConfig::new(
-        account_id.ok_or(ConfigError::MissingVar("HOGFLARE_ANALYTICS_ACCOUNT_ID"))?,
-        bucket_name.ok_or(ConfigError::MissingVar("HOGFLARE_ANALYTICS_BUCKET"))?,
-        auth_token.ok_or(ConfigError::MissingVar("HOGFLARE_ANALYTICS_R2_SQL_TOKEN"))?,
-        events_table,
-    )))
+    let origin = origin.ok_or(ConfigError::MissingVar("HOGFLARE_QUERY_URL"))?;
+    let mut endpoint = Url::parse(&origin)
+        .map_err(|_| ConfigError::InvalidSetting("HOGFLARE_QUERY_URL must be an absolute URL"))?;
+    let loopback = match endpoint.host() {
+        Some(url::Host::Ipv4(addr)) => addr.is_loopback(),
+        Some(url::Host::Ipv6(addr)) => addr.is_loopback(),
+        Some(url::Host::Domain(name)) => name == "localhost",
+        None => false,
+    };
+    if !(endpoint.scheme() == "https" || (endpoint.scheme() == "http" && loopback))
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+        || endpoint.path() != "/"
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+    {
+        return Err(invalid);
+    }
+    endpoint.set_path("/internal/query");
+    let token = token
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(ConfigError::MissingVar("HOGFLARE_QUERY_TOKEN"))?;
+    Ok(Some(ProductAnalyticsConfig::Remote { endpoint, token }))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -436,6 +489,25 @@ fn replay_config_from_env() -> Result<Option<ReplayConfig>, ConfigError> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn analytics_config_from_env() -> Result<Option<ProductAnalyticsConfig>, ConfigError> {
+    if let Some(config) = remote_analytics_config(
+        env::var("HOGFLARE_QUERY_URL").ok(),
+        env::var("HOGFLARE_QUERY_TOKEN").ok(),
+    )? {
+        return Ok(Some(config));
+    }
+    warehouse_config_from_env()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn warehouse_config_from_env() -> Result<Option<ProductAnalyticsConfig>, ConfigError> {
+    if env::var_os("HOGFLARE_ANALYTICS_LOCAL_DATABASE").is_some() {
+        return Ok(Some(ProductAnalyticsConfig::new(
+            "local".into(),
+            "local".into(),
+            String::new(),
+            Some(env::var("HOGFLARE_ANALYTICS_EVENTS_TABLE").unwrap_or_else(|_| "events".into())),
+        )));
+    }
     let account_id = env_any(&[
         "HOGFLARE_ANALYTICS_ACCOUNT_ID",
         "HOGFLARE_REPLAY_ACCOUNT_ID",

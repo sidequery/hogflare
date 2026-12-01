@@ -48,7 +48,12 @@ models:
           timestamp,
           properties,
           context
-        from {{ events_table }} as event_source
+        from (
+          select * from {{ events_table }}
+          qualify uuid is null or row_number() over (
+            partition by team_id, api_key, uuid order by created_at, timestamp
+          ) = 1
+        ) as event_source
         left join identity_map
           on event_source.team_id is not distinct from identity_map.identity_team_id
           and event_source.api_key is not distinct from identity_map.identity_api_key
@@ -85,6 +90,11 @@ models:
             json_extract_string(properties, '$.level'),
             'error'
           ) as exception_level,
+          coalesce(
+            list_last(list_filter(json_extract(properties, '$.$exception_list[0].stacktrace.frames[*]'),
+              frame -> try_cast(json_extract_string(frame, '$.in_app') as boolean) is true)),
+            json_extract(properties, '$.$exception_list[0].stacktrace.frames[#-1]')
+          ) as grouping_frame,
           json_extract_string(properties, '$.$exception_fingerprint') as explicit_fingerprint,
           json_extract_string(properties, '$.$exception_list[0].type') as exception_type,
           json_extract_string(properties, '$.$exception_list[0].value') as exception_value,
@@ -99,7 +109,17 @@ models:
           *,
           coalesce(
             explicit_fingerprint,
-            concat(
+            concat('hf2-', sha256(concat_ws('|',
+              coalesce(exception_type, 'Error'),
+              regexp_replace(lower(coalesce(exception_value, '')), '[0-9a-f]{8}-[0-9a-f-]{27,}|0x[0-9a-f]+|[0-9]+', '#', 'g'),
+              coalesce(json_extract_string(grouping_frame, '$.function'), ''),
+              regexp_replace(regexp_extract(split_part(coalesce(
+                json_extract_string(grouping_frame, '$.filename'),
+                json_extract_string(grouping_frame, '$.abs_path'), ''), '?', 1),
+                '[^/]+$'), '[.-][a-fA-F0-9]{8,64}([.])', '\1', 'g')
+            )))
+          ) as issue_fingerprint,
+          concat(
               coalesce(exception_type, 'Error'),
               '|',
               coalesce(exception_value, ''),
@@ -109,8 +129,7 @@ models:
               coalesce(top_frame_filename, ''),
               '|',
               coalesce(cast(top_frame_lineno as varchar), '')
-            )
-          ) as issue_fingerprint
+            ) as legacy_fingerprint
         from exception_events
       ),
       scoped_events as (
@@ -127,6 +146,7 @@ models:
       ),
       status_source as (
         select
+          uuid,
           team_id,
           api_key,
           json_extract_string(properties, '$.fingerprint') as issue_fingerprint,
@@ -141,6 +161,18 @@ models:
           and json_extract_string(properties, '$.fingerprint') is not null
           and json_extract_string(properties, '$.status') in ('active', 'resolved', 'ignored')
       ),
+      fingerprint_aliases as (
+        select distinct team_id, api_key, issue_fingerprint, issue_fingerprint as status_key from scoped_events
+        union
+        select distinct team_id, api_key, issue_fingerprint, legacy_fingerprint as status_key
+        from scoped_events where explicit_fingerprint is null
+      ),
+      mapped_status as (
+        select s.* exclude (issue_fingerprint), f.issue_fingerprint
+        from status_source s join fingerprint_aliases f
+          on s.team_id is not distinct from f.team_id and s.api_key is not distinct from f.api_key
+          and s.issue_fingerprint = f.status_key
+      ),
       status_events as (
         select
           *,
@@ -153,9 +185,9 @@ models:
           ) as issue_key,
           row_number() over (
             partition by team_id, api_key, issue_fingerprint
-            order by status_updated_at desc, created_at desc
+            order by status_updated_at desc, created_at desc, uuid desc
           ) as status_rank
-        from status_source
+        from mapped_status
       ),
       latest_status as (
         select
@@ -179,6 +211,10 @@ models:
         min(event_time) as first_seen_at,
         max(event_time) as last_seen_at,
         count(*) as event_count,
+        count(*) filter (where epoch(event_time) >= epoch(current_timestamp - interval '7 days')
+          and epoch(event_time) < epoch(current_timestamp)) as recent_count,
+        count(*) filter (where epoch(event_time) >= epoch(current_timestamp - interval '14 days')
+          and epoch(event_time) < epoch(current_timestamp - interval '7 days')) as previous_count,
         count(distinct identity_id) as affected_users,
         count(distinct session_id) as affected_sessions,
         first(exception_type order by event_time desc) as exception_type,

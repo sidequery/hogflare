@@ -6,7 +6,7 @@ models:
         from (
           select
             *,
-            row_number() over (partition by person_id order by updated_at desc, version desc, created_at desc) as profile_rank
+            row_number() over (partition by team_id, api_key, person_id order by updated_at desc, version desc, created_at desc) as profile_rank
           from {{ persons_table }}
           where person_id is not null
         )
@@ -15,7 +15,7 @@ models:
       exploded_links as (
         select
           *,
-          row_number() over (partition by distinct_id order by updated_at desc, version desc, created_at desc) as identity_rank
+          row_number() over (partition by team_id, api_key, distinct_id order by updated_at desc, version desc, created_at desc) as identity_rank
         from latest_profiles,
         unnest(distinct_ids) as identity_distinct_ids(distinct_id)
         where distinct_id is not null

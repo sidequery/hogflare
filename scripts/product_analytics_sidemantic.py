@@ -1,25 +1,22 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#   "duckdb>=1.1",
-#   "sidemantic @ git+https://github.com/sidequery/sidemantic",
+#   "duckdb==1.5.6",
+#   "sqlctx @ git+https://github.com/sidequery/sqlctx@7bacd6329eb011a33fc50163b1845f78219bb2f4",
 # ]
 # ///
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import sys
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-
-from sidemantic import SemanticLayer, load_from_directory
-from sidemantic.sql.generator import SQLGenerator
-
 
 SNAPSHOT_EVENT = "$snapshot"
 SNAPSHOT_ITEMS_EVENT = "$snapshot_items"
@@ -472,6 +469,9 @@ DIMENSIONS = {
 
 
 def main() -> None:
+    if sys.argv[1:] == ["--cache-path"]:
+        print(AnalyticsConfig.from_env().preagg_database.absolute())
+        return
     if len(sys.argv) > 1 and sys.argv[1] == "--serve":
         serve()
         return
@@ -515,6 +515,8 @@ class AnalyticsConfig:
         preagg_database: Path,
         preagg_refresh_interval_seconds: int,
         preagg_full_refresh_interval_seconds: int,
+        project: str,
+        local_database: Path | None,
     ) -> None:
         self.account_id = account_id
         self.bucket = bucket
@@ -528,15 +530,33 @@ class AnalyticsConfig:
         self.preagg_database = preagg_database
         self.preagg_refresh_interval_seconds = preagg_refresh_interval_seconds
         self.preagg_full_refresh_interval_seconds = preagg_full_refresh_interval_seconds
+        self.project = project
+        self.local_database = local_database
 
     @classmethod
     def from_env(cls) -> "AnalyticsConfig":
-        account_id = env_required_any("HOGFLARE_ANALYTICS_ACCOUNT_ID", "HOGFLARE_REPLAY_ACCOUNT_ID")
-        bucket = env_required_any("HOGFLARE_ANALYTICS_BUCKET", "HOGFLARE_REPLAY_BUCKET")
-        events_table = env_required_any("HOGFLARE_ANALYTICS_EVENTS_TABLE", "HOGFLARE_REPLAY_EVENTS_TABLE")
-        persons_table = (
-            os.environ.get("HOGFLARE_ANALYTICS_PERSONS_TABLE")
-            or infer_persons_table(events_table)
+        project = env_required_any("POSTHOG_API_KEY", "POSTHOG_PROJECT_API_KEY")
+        local_path = os.environ.get("HOGFLARE_ANALYTICS_LOCAL_DATABASE")
+        local_database = Path(local_path).resolve(strict=True) if local_path else None
+        if local_database is not None and not local_database.is_file():
+            raise ValueError("HOGFLARE_ANALYTICS_LOCAL_DATABASE must be an existing DuckDB file")
+        account_id = (
+            "local"
+            if local_database
+            else env_required_any("HOGFLARE_ANALYTICS_ACCOUNT_ID", "HOGFLARE_REPLAY_ACCOUNT_ID")
+        )
+        bucket = (
+            "local"
+            if local_database
+            else env_required_any("HOGFLARE_ANALYTICS_BUCKET", "HOGFLARE_REPLAY_BUCKET")
+        )
+        events_table = (
+            os.environ.get("HOGFLARE_ANALYTICS_EVENTS_TABLE")
+            or os.environ.get("HOGFLARE_REPLAY_EVENTS_TABLE")
+            or ("events" if local_database else "default.hogflare_events")
+        )
+        persons_table = os.environ.get("HOGFLARE_ANALYTICS_PERSONS_TABLE") or infer_persons_table(
+            events_table
         )
         for name, value in {
             "HOGFLARE_ANALYTICS_EVENTS_TABLE": events_table,
@@ -544,10 +564,7 @@ class AnalyticsConfig:
         }.items():
             if not IDENTIFIER_RE.match(value):
                 raise ValueError(f"{name} must be a dotted SQL identifier")
-        preagg_schema = (
-            os.environ.get("HOGFLARE_ANALYTICS_PREAGG_SCHEMA")
-            or "sidemantic_preagg"
-        )
+        preagg_schema = os.environ.get("HOGFLARE_ANALYTICS_PREAGG_SCHEMA") or "sidemantic_preagg"
         if not IDENTIFIER_RE.match(preagg_schema):
             raise ValueError("HOGFLARE_ANALYTICS_PREAGG_SCHEMA must be a SQL identifier")
         preagg_refresh_interval_seconds = int(
@@ -565,19 +582,34 @@ class AnalyticsConfig:
             or f"/tmp/hogflare-analytics-{account_id}-{bucket}.duckdb"
         )
 
+        # A rollup only contains data for one project, warehouse and model revision.
+        # Distinct filenames also avoid unrelated DuckDB writer locks.
+        source_id = json.dumps(
+            ["analytics-v2", project, account_id, bucket, str(local_database), events_table, persons_table]
+        )
+        suffix = hashlib.sha256(source_id.encode()).hexdigest()[:24]
+        preagg_database = preagg_database.with_name(f"{preagg_database.stem}-{suffix}.duckdb")
+        if preagg_database.is_symlink():
+            raise ValueError("pre-aggregation database must not be a symlink")
+        if local_database and (
+            local_database == preagg_database.resolve()
+            or (preagg_database.exists() and preagg_database.samefile(local_database))
+        ):
+            raise ValueError("warehouse and pre-aggregation database must be separate files")
         return cls(
             account_id=account_id,
             bucket=bucket,
-            token=env_required_any(
+            project=project,
+            local_database=local_database,
+            token=""
+            if local_database
+            else env_required_any(
                 "HOGFLARE_ANALYTICS_R2_SQL_TOKEN",
                 "HOGFLARE_REPLAY_R2_SQL_TOKEN",
             ),
             events_table=events_table,
             persons_table=persons_table,
-            model_dir=Path(
-                os.environ.get("HOGFLARE_ANALYTICS_MODEL_DIR")
-                or "models"
-            ),
+            model_dir=Path(os.environ.get("HOGFLARE_ANALYTICS_MODEL_DIR") or "models"),
             preagg_enabled=env_flag("HOGFLARE_ANALYTICS_PREAGG", default=True),
             preagg_refresh=env_flag("HOGFLARE_ANALYTICS_PREAGG_REFRESH", default=True),
             preagg_schema=preagg_schema,
@@ -605,6 +637,9 @@ class AnalyticsConfig:
 
 class SidemanticAnalytics:
     def __init__(self, config: AnalyticsConfig) -> None:
+        from sqlctx import SemanticLayer, load_from_directory
+        from sqlctx.core.dimension import Dimension
+
         self.config = config
         config.preagg_database.parent.mkdir(parents=True, exist_ok=True)
         self.layer = SemanticLayer(
@@ -612,149 +647,242 @@ class SidemanticAnalytics:
             auto_register=False,
             use_preaggregations=config.preagg_enabled,
             preagg_schema=config.preagg_schema,
+            engine="python",
         )
-        self._connect_iceberg()
+        con = self.layer.adapter.raw_connection
+        con.execute("set timezone='UTC'")
+        if config.local_database:
+            con.execute(f"attach {sql_string(str(config.local_database))} as iceberg_catalog (read_only)")
+        else:
+            self._connect_iceberg()
+        # Iceberg timestamp columns can be TIMESTAMPTZ, while older local warehouses
+        # used TIMESTAMP. Cast in the UTC session before grouping or returning
+        # Python values so both use the same ISO bucket labels and clock.
+        for view, table, timestamps in [
+            ("project_events", config.attached_events_table, ("timestamp", "created_at", "person_created_at")),
+            ("project_persons", config.attached_persons_table, ("created_at", "updated_at")),
+        ]:
+            clocks = ", ".join(f"cast({column} as timestamp) as {column}" for column in timestamps)
+            con.execute(
+                f"create temp view {view} as select * replace ({clocks}) "
+                f"from {table} where api_key = {sql_string(config.project)}"
+            )
         load_from_directory(self.layer, str(config.model_dir))
         self._bind_model_tables()
+        self.base_sql = {name: model.sql for name, model in self.layer.graph.models.items() if model.sql}
+        for name in ("events", "pageviews"):
+            self.layer.graph.models[name].dimensions.append(
+                Dimension(name="selected_property", type="categorical")
+            )
+        self.dynamic_source = False
         self._next_preagg_refresh_at = 0.0
         self._materialize_preaggregations()
-        self.generator = SQLGenerator(
-            self.layer.graph,
-            dialect="duckdb",
-            preagg_schema=config.preagg_schema,
-        )
 
     def run(self, query: dict[str, Any]) -> dict[str, Any]:
+        if query.get("api_key") not in (None, self.config.project):
+            raise ValueError("query project does not match configured analytics project")
+        operation = query.get("operation")
+        if operation == "issues":
+            from issue_queries import query_issues
+
+            return query_issues(
+                self.layer.adapter.raw_connection,
+                self.base_sql["error_events"],
+                self.base_sql["error_issues"],
+                query,
+            )
+        if operation == "sourcemap_upload":
+            from issue_sourcemaps import upload_query
+
+            return upload_query({**query, "api_key": self.config.project})
+        if operation not in (None, "charts"):
+            raise ValueError("unknown analytics operation")
+        # Rollups always materialize from the full scoped models, never a previous interactive query.
+        for name in ("events", "pageviews", "sessions"):
+            self.layer.graph.models[name].sql = self.base_sql[name]
         self._materialize_preaggregations()
-        top_limit = ANALYTICS_BREAKDOWN_LIMIT
         metric = metric_def(query.get("metric"))
         dimension = dimension_def(query.get("dimension"), metric["model"])
+        property_name = clean(query.get("breakdown_property"))
+        if property_name:
+            if metric["model"] == "sessions":
+                raise ValueError("event property breakdowns require an event or pageview metric")
+            dimension = {
+                "model": metric["model"],
+                "dimension": "selected_property",
+                "ref": f"{metric['model']}.selected_property",
+                "title": property_name,
+                "label": property_name,
+            }
+        start = utc_timestamp(query.get("date_from"))
+        end = utc_timestamp(query.get("date_to"))
+        if start and end and start >= end:
+            raise ValueError("date_from must be before date_to")
         granularity = granularity_for(query.get("granularity"))
-        events_filters = self._filters_for("events", query)
-        pageviews_filters = self._filters_for("pageviews", query)
-        sessions_filters = self._filters_for("sessions", query)
-        focus_filters = self._filters_for(metric["model"], query)
+        self._configure_sources(query)
+        response = self._current_result(query, metric, dimension, granularity)
+        if property_name:
+            response["focus"]["dimension"] = f"property:{property_name}"
+            for panel in response["breakdowns"]:
+                if panel["dimension"] == "selected_property":
+                    panel["dimension"] = f"property:{property_name}"
+        if (
+            query.get("compare_previous")
+            and start
+            and end
+            and (query.get("panel") in (None, "summary", "series"))
+        ):
+            self._configure_sources(query, offset=end - start)
+            for panel in ("summary", "series"):
+                if query.get("panel") not in (None, panel):
+                    continue
+                previous = self._current_result({**query, "panel": panel}, metric, dimension, granularity)[
+                    panel
+                ]
+                if panel == "summary":
+                    lookup = {row["semantic_ref"]: row["value"] for row in previous}
+                    for row in response["summary"]:
+                        row["previous_value"] = lookup[row["semantic_ref"]]
+                else:
+                    lookup = {row["bucket"]: row["focused_value"] for row in previous}
+                    for row in response["series"]:
+                        row["previous_value"] = lookup.get(row["bucket"], 0)
+        return response
+
+    def _configure_sources(self, query: dict[str, Any], offset: timedelta = timedelta()) -> None:
+        from sqlctx.sql.generator import SQLGenerator
+
+        key = query.get("property_key")
+        value = query.get("property_value")
+        if (key is None) != (value is None) or (key is not None and not key):
+            raise ValueError("property_key and property_value must be supplied together")
+        predicates = []
+        if key is not None:
+            predicates.append(f"{property_expression(key)} = {sql_string(str(value))}")
+        breakdown_key = clean(query.get("breakdown_property"))
+        if query.get("breakdown_value") is not None:
+            if not breakdown_key:
+                raise ValueError("breakdown_value requires breakdown_property")
+            predicates.append(
+                f"{property_expression(breakdown_key)} = {sql_string(str(query['breakdown_value']))}"
+            )
+        # Sessions lack event-level dimensions such as event name, host or a custom
+        # property. Qualify sessions by matching events before measuring their full duration.
+        matching_filters = semantic_filters_for("events", query)
+        session_filters = semantic_filters_for("sessions", query)
+        if query.get("distinct_id"):
+            matching_filters.append(f"distinct_id = {sql_string(query['distinct_id'])}")
+        if query.get("url"):
+            matching_filters.append(f"contains(lower(current_url), {sql_string(query['url'].lower())})")
+        self.dynamic_source = bool(
+            predicates or breakdown_key or offset or query.get("event_name") or matching_filters or session_filters
+        )
+        for model, column in TIME_DIMENSIONS.items():
+            select = "src.*"
+            if offset:
+                micros = offset // timedelta(microseconds=1)
+                select += f" replace ({column} + interval '{micros} microseconds' as {column})"
+            conditions = predicates.copy()
+            if model in ("events", "pageviews") and breakdown_key:
+                select += f", {property_expression(breakdown_key)} as selected_property"
+            if model != "sessions" and session_filters:
+                conditions.append(
+                    f"session_id in (select session_id from ({self.base_sql['sessions']}) sessions "
+                    f"where {' and '.join(session_filters)})"
+                )
+            if model == "sessions":
+                if query.get("event_name"):
+                    conditions.append(f"event_type = {sql_string(query['event_name'])}")
+                conditions.extend(matching_filters)
+                if conditions:
+                    for boundary, op in (("date_from", ">="), ("date_to", "<")):
+                        bound = utc_timestamp(query.get(boundary))
+                        if bound:
+                            conditions.append(f"event_time {op} {sql_string((bound - offset).isoformat())}")
+                    conditions = [
+                        f"session_id in (select session_id from ({self.base_sql['events']}) events "
+                        f"where {' and '.join(conditions)})"
+                    ]
+            base = self.base_sql[model]
+            model_sql = f"select {select} from ({base}) src"
+            if conditions:
+                model_sql += " where " + " and ".join(conditions)
+            self.layer.graph.models[model].sql = model_sql if self.dynamic_source else base
+        # SQLCtx caches compiled SQL per generator, including the bound model source.
+        self.generator = SQLGenerator(
+            self.layer.graph, dialect="duckdb", preagg_schema=self.config.preagg_schema
+        )
+
+    def _current_result(self, query, metric, dimension, granularity):
+        filters = {model: self._filters_for(model, query) for model in TIME_DIMENSIONS}
         panel = clean(query.get("panel"))
-        if panel in CHART_PANELS:
-            return self._run_panel(
-                panel=panel,
+        response = self._empty_response(metric, dimension, granularity)
+        if panel == "contributors":
+            return {**response, **self._contributors(query, metric, filters[metric["model"]])}
+        panels = (
+            [panel] if panel else ["summary", "series", "focus_breakdown", *panel_keys_for_metric(metric)]
+        )
+        for key in panels:
+            if key not in CHART_PANELS:
+                raise ValueError("unknown chart panel")
+            result = self._run_panel(
+                panel=key,
                 query=query,
-                top_limit=top_limit,
+                top_limit=ANALYTICS_BREAKDOWN_LIMIT,
                 metric=metric,
                 dimension=dimension,
                 granularity=granularity,
-                events_filters=events_filters,
-                pageviews_filters=pageviews_filters,
-                sessions_filters=sessions_filters,
-                focus_filters=focus_filters,
+                events_filters=filters["events"],
+                pageviews_filters=filters["pageviews"],
+                sessions_filters=filters["sessions"],
+                focus_filters=filters[metric["model"]],
             )
+            response["summary"].extend(result["summary"])
+            response["series"].extend(result["series"])
+            for item in result["breakdowns"]:
+                if not any(same_breakdown(item, existing) for existing in response["breakdowns"]):
+                    response["breakdowns"].append(item)
+        return response
 
-        events_summary = self._one(
-            metrics=["events.capture_events", "events.unique_users"],
-            filters=events_filters,
-            skip_default_time_dimensions=True,
-        )
-        pageviews_summary = self._one(
-            metrics=["pageviews.pageviews"],
-            filters=pageviews_filters,
-            skip_default_time_dimensions=True,
-        )
-        sessions_summary = self._one(
-            metrics=["sessions.session_count", "sessions.average_session_seconds"],
-            filters=sessions_filters,
-            skip_default_time_dimensions=True,
-        )
-        focus_time_dimension = TIME_DIMENSIONS[metric["model"]]
-        focus_bucket_ref = f"{metric['model']}.{focus_time_dimension}__{granularity}"
-        context_series_rows = self._rows(
-            metrics=[
-                "events.capture_events",
-                "events.pageviews",
-                "events.unique_sessions",
-                "events.snapshot_events",
-            ],
-            dimensions=[f"events.event_time__{granularity}"],
-            filters=events_filters,
-            order_by=[f"events.event_time__{granularity}"],
-        )
-        focus_series_rows = self._rows(
-            metrics=[metric["ref"]],
-            dimensions=[focus_bucket_ref],
-            filters=focus_filters,
-            order_by=[focus_bucket_ref],
-        )
-        focus_breakdown_filters = [
-            *self._filters_for(metric["model"], query, exclude_dimension_ref=dimension["ref"]),
-            f"{dimension['ref']} is not null",
-        ]
-        focus_breakdown_rows = self._rows(
-            metrics=[metric["ref"]],
-            dimensions=[dimension["ref"]],
-            filters=focus_breakdown_filters,
-            order_by=[f"{metric['ref']} DESC"],
-            limit=top_limit,
-            skip_default_time_dimensions=True,
-        )
-        focus_breakdown_total = self._metric_total(
-            metric["ref"],
-            metric["metric"],
-            focus_breakdown_filters,
-        )
-
-        event_count = to_int(events_summary.get("capture_events"))
-        pageviews = to_int(pageviews_summary.get("pageviews"))
-        unique_users = to_int(events_summary.get("unique_users"))
-        session_count = to_int(sessions_summary.get("session_count"))
-        average_session_seconds = to_float(sessions_summary.get("average_session_seconds"))
-
-        breakdowns = [
-            breakdown(
-                dimension["title"],
-                dimension["model"],
-                dimension["dimension"],
-                metric["ref"],
-                focus_breakdown_rows,
-                dimension["dimension"],
-                metric["metric"],
-                focus_breakdown_total,
+    def _contributors(self, query, metric, filters):
+        model = metric["model"]
+        source = self.layer.graph.models[model].sql
+        filters = list(filters)
+        # Session membership may depend on a later event in the original date range.
+        # Select the clicked bucket only after that population has been constructed.
+        for field, operator in (("bucket_from", ">="), ("bucket_to", "<")):
+            boundary = utc_timestamp(query.get(field))
+            if boundary:
+                filters.append(f"{model}.{TIME_DIMENSIONS[model]} {operator} {sql_string(boundary.isoformat())}")
+        if model == "events":
+            filters.append("events.is_capture_event")
+        if model == "sessions":
+            columns = "actor_id as distinct_id, coalesce(person_id, actor_id) as identity_id, session_id, 'Session' as event, session_start_at as created_at"
+            deduplicate = ""
+        else:
+            columns = "distinct_id, identity_id, session_id, event_type as event, event_time as created_at"
+            deduplicate = (
+                " qualify row_number() over (partition by identity_id order by event_time desc, uuid) = 1"
+                if metric["ref"] == "events.unique_users"
+                else ""
             )
+        where = " where " + " and ".join(filters) if filters else ""
+        limit = clamp_int(query.get("limit"), default=50, low=1, high=500)
+        result = self.layer.adapter.raw_connection.execute(
+            f"select {columns} from ({source}) as {model}{where}{deduplicate} "
+            f"order by created_at desc, distinct_id, session_id limit {limit + 1}"
+        ).fetchall()
+        rows = [
+            {
+                "distinct_id": distinct_id,
+                "identity_id": identity_id,
+                "session_id": session_id,
+                "event": event,
+                "created_at": ts.replace(tzinfo=timezone.utc).isoformat(),
+            }
+            for distinct_id, identity_id, session_id, event, ts in result[:limit]
         ]
-        for panel in panel_keys_for_metric(metric):
-            candidate = self._leaderboard_panel(panel, query, top_limit, metric)
-            if not candidate:
-                continue
-            if not any(same_breakdown(candidate, existing) for existing in breakdowns):
-                breakdowns.append(candidate)
-
-        return {
-            "focus": {
-                "metric": metric["ref"],
-                "metric_label": metric["label"],
-                "dimension": dimension["ref"],
-                "dimension_label": dimension["label"],
-                "granularity": granularity,
-            },
-            "summary": [
-                count_metric("Events", event_count, "events", "capture_events"),
-                count_metric("Pageviews", pageviews, "pageviews", "pageviews"),
-                count_metric("Users", unique_users, "events", "unique_users"),
-                count_metric("SDK sessions", session_count, "sessions", "session_count"),
-                seconds_metric(
-                    "Avg session",
-                    average_session_seconds,
-                    "sessions",
-                    "average_session_seconds",
-                ),
-            ],
-            "series": series_points(
-                context_series_rows,
-                focus_series_rows,
-                focus_time_dimension,
-                granularity,
-                metric["metric"],
-            ),
-            "breakdowns": breakdowns,
-        }
+        return {"contributors": rows, "has_more": len(result) > limit}
 
     def _run_panel(
         self,
@@ -828,6 +956,7 @@ class SidemanticAnalytics:
                 focus_time_dimension,
                 granularity,
                 metric["metric"],
+                utc_timestamp(query.get("date_from")), utc_timestamp(query.get("date_to")),
             )
             return response
 
@@ -934,8 +1063,8 @@ class SidemanticAnalytics:
         for model in self.layer.graph.models.values():
             if model.sql:
                 model.sql = (
-                    model.sql.replace("{{ events_table }}", self.config.attached_events_table)
-                    .replace("{{ persons_table }}", self.config.attached_persons_table)
+                    model.sql.replace("{{ events_table }}", "project_events")
+                    .replace("{{ persons_table }}", "project_persons")
                 )
 
     def _rows(
@@ -948,7 +1077,7 @@ class SidemanticAnalytics:
         limit: int | None = None,
         skip_default_time_dimensions: bool = False,
     ) -> list[dict[str, Any]]:
-        use_preaggregations = self.config.preagg_enabled and self.config.preagg_refresh
+        use_preaggregations = self.config.preagg_enabled and self.config.preagg_refresh and not self.dynamic_source
         sql = self.generator.generate(
             metrics=metrics,
             dimensions=dimensions or [],
@@ -959,7 +1088,7 @@ class SidemanticAnalytics:
             use_preaggregations=use_preaggregations,
         )
         try:
-            relation = self.layer.adapter.execute(sql)
+            relation = self.layer.adapter.raw_connection.execute(sql)
         except Exception:
             if not use_preaggregations:
                 raise
@@ -972,7 +1101,7 @@ class SidemanticAnalytics:
                 skip_default_time_dimensions=skip_default_time_dimensions,
                 use_preaggregations=False,
             )
-            relation = self.layer.adapter.execute(fallback_sql)
+            relation = self.layer.adapter.raw_connection.execute(fallback_sql)
         columns = [column[0] for column in relation.description]
         return [dict(zip(columns, row, strict=False)) for row in relation.fetchall()]
 
@@ -1082,9 +1211,7 @@ class SidemanticAnalytics:
                 "time": "event_time",
             },
             "sessions": {
-                "distinct_id": "actor_id",
                 "session_id": "session_id",
-                "url": "landing_url",
                 "time": "session_start_at",
             },
         }[model]
@@ -1098,20 +1225,14 @@ class SidemanticAnalytics:
 
         url = clean(query.get("url"))
         if url and fields.get("url"):
-            needle = sql_like(url.lower())
-            if model == "sessions":
-                filters.append(
-                    f"(lower({model}.landing_url) like {needle} or lower({model}.exit_url) like {needle})"
-                )
-            else:
-                filters.append(f"lower({model}.{fields['url']}) like {needle}")
+            filters.append(f"contains(lower({model}.{fields['url']}), {sql_string(url.lower())})")
 
-        date_from = clean(query.get("date_from"))
+        date_from = utc_timestamp(query.get("date_from"))
         if date_from:
-            filters.append(f"{model}.{fields['time']} >= {sql_string(date_from)}")
-        date_to = clean(query.get("date_to"))
+            filters.append(f"{model}.{fields['time']} >= {sql_string(date_from.isoformat())}")
+        date_to = utc_timestamp(query.get("date_to"))
         if date_to:
-            filters.append(f"{model}.{fields['time']} <= {sql_string(date_to)}")
+            filters.append(f"{model}.{fields['time']} < {sql_string(date_to.isoformat())}")
 
         filters.extend(semantic_filters_for(model, query, exclude_dimension_ref=exclude_dimension_ref))
         return filters
@@ -1157,6 +1278,10 @@ def semantic_filters_for(
 ) -> list[str]:
     filters: list[str] = []
     for source_ref, values in semantic_filters_from_query(query).items():
+        # Session dimensions describe the entire session; event dimensions describe a
+        # matching event. Other models use a session-membership query in _configure_sources.
+        if (model == "sessions") != (DIMENSIONS[source_ref]["model"] == "sessions"):
+            continue
         if source_ref == exclude_dimension_ref:
             continue
         target_ref = dimension_ref_for_model(source_ref, model)
@@ -1221,6 +1346,8 @@ def series_points(
     focus_time_dimension: str,
     granularity: str,
     focus_value_key: str,
+    start: datetime | None,
+    end: datetime | None,
 ) -> list[dict[str, Any]]:
     context_bucket_key = f"event_time__{granularity}"
     focus_bucket_key = f"{focus_time_dimension}__{granularity}"
@@ -1234,7 +1361,26 @@ def series_points(
         for row in focus_rows
         if row.get(focus_bucket_key) is not None
     }
-    buckets = sorted(set(context_by_bucket) | set(focus_by_bucket))
+    observed = sorted(set(context_by_bucket) | set(focus_by_bucket))
+    start = start or (utc_timestamp(observed[0]) if observed else None)
+    end = end or (utc_timestamp(observed[-1]) + timedelta(microseconds=1) if observed else None)
+    buckets = []
+    if start and end:
+        bucket = start.replace(minute=0, second=0, microsecond=0)
+        if granularity != "hour":
+            bucket = bucket.replace(hour=0)
+        if granularity == "week":
+            bucket -= timedelta(days=bucket.weekday())
+        if granularity == "month":
+            bucket = bucket.replace(day=1)
+        step = {"hour": timedelta(hours=1), "day": timedelta(days=1), "week": timedelta(weeks=1)}.get(
+            granularity
+        )
+        while bucket < end:
+            if len(buckets) >= 100000:
+                raise ValueError("choose a coarser grain for this date range")
+            buckets.append(date_label(bucket, granularity))
+            bucket = bucket + step if step else (bucket.replace(day=28) + timedelta(days=4)).replace(day=1)
     return [
         {
             "bucket": bucket,
@@ -1292,7 +1438,7 @@ def breakdown(
         for label, value in row_values
     ]
     other_value = max(0.0, total - sum(values))
-    if other_value > 0.0001:
+    if other_value > 0.0001 and metric not in ("events.unique_users", "sessions.average_session_seconds"):
         payload_rows.append(
             {
                 "label": "Others",
@@ -1355,6 +1501,23 @@ def sql_string(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def property_expression(key: str) -> str:
+    if not isinstance(key, str) or not key or "\x00" in key:
+        raise ValueError("expected a nonempty event property name")
+    # JSON Pointer treats periods, brackets and quotes as part of the property name.
+    pointer = "/" + key.replace("~", "~0").replace("/", "~1")
+    return f"json_extract_string(properties, {sql_string(pointer)})"
+
+
+def utc_timestamp(value: Any) -> datetime | None:
+    if not value:
+        return None
+    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if parsed.tzinfo:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
+
+
 def value_sql(dimension: dict[str, Any], value: str) -> str | None:
     normalized = clean(value)
     if normalized is None:
@@ -1362,11 +1525,6 @@ def value_sql(dimension: dict[str, Any], value: str) -> str | None:
     if dimension.get("type") == "numeric":
         return normalized if NUMERIC_LITERAL_RE.match(normalized) else None
     return sql_string(normalized)
-
-
-def sql_like(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_").replace("'", "''")
-    return f"'%{escaped}%'"
 
 
 def to_int(value: Any) -> int:
@@ -1387,6 +1545,8 @@ def format_count(value: int) -> str:
 
 def date_label(value: Any, granularity: str = "day") -> str:
     if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone(timezone.utc).replace(tzinfo=None)
         if granularity == "hour":
             return value.replace(minute=0, second=0, microsecond=0).isoformat()
         return value.date().isoformat()

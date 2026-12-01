@@ -25,13 +25,15 @@ async fn run() -> Result<(), ImportError> {
 
     let mode = if dry_run { "dry run" } else { "import" };
     println!(
-        "PostHog {mode} complete: persons={}, person_snapshots={}, groups={}, events={}, skipped={}, pipeline_batches={}",
+        "PostHog {mode} complete: persons={}, person_snapshots={}, groups={}, events={}, skipped={}, pipeline_batches={}, live_identities_verified={}, flag_assignments_verified={}",
         summary.persons,
         summary.person_snapshots,
         summary.groups,
         summary.events,
         summary.skipped,
-        summary.pipeline_batches
+        summary.pipeline_batches,
+        summary.live_verified,
+        summary.flag_assignments_verified
     );
 
     Ok(())

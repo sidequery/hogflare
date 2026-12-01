@@ -1,17 +1,17 @@
 #[path = "helpers/mod.rs"]
 mod helpers;
 
-use std::{io::Write, time::Duration};
+use std::time::Duration;
 
 use helpers::{
     cleanup, collect_events_until, spawn_app, spawn_app_with_options,
-    spawn_app_with_options_and_debug, spawn_app_with_runtime_options, spawn_pipeline_stub,
-    start_docker_pipeline, stop_docker_pipeline, wait_for_events, wait_for_pipeline_events,
+    spawn_app_with_options_and_debug, spawn_app_with_replay, spawn_app_with_runtime_options,
+    spawn_pipeline_stub, spawn_replay_sql_stub, start_docker_pipeline, stop_docker_pipeline,
+    wait_for_events, wait_for_pipeline_events,
 };
 use hogflare::groups::GroupTypeMap;
 use reqwest::Client;
 use serde_json::Value;
-use tempfile::NamedTempFile;
 use tokio::process::Command;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -417,35 +417,23 @@ async fn posthog_js_identify_transitions_anonymous_person() -> Result<(), Box<dy
     let anon_event = find_event("js-anon-pageview");
     assert_eq!(anon_event["distinct_id"], anon_id);
     assert_eq!(anon_event["api_key"], "phc_test_integration_key");
-    let person_id = anon_event["person_id"]
-        .as_str()
-        .expect("anonymous SDK event should include person_id");
-    assert_eq!(
-        anon_event["person_properties"]["initial_referrer"],
-        "adwords"
-    );
-    assert_eq!(
-        anon_event["person_properties"]["first_seen_source"],
-        "landing-page"
-    );
+    assert!(anon_event["person_id"].is_null());
+    assert!(anon_event["person_properties"].is_null());
+    assert_eq!(anon_event["extra"]["hogflare_person_identified"], false);
 
     let identify_event = find_event("$identify");
     assert_eq!(identify_event["distinct_id"], identified_id);
     assert_eq!(identify_event["api_key"], "phc_test_integration_key");
-    assert_eq!(identify_event["person_id"], person_id);
+    let person_id = identify_event["person_id"]
+        .as_str()
+        .expect("identify creates a person");
     assert_eq!(
         identify_event["person_properties"]["email"],
         "js-transition@example.com"
     );
     assert_eq!(identify_event["person_properties"]["plan"], "pro");
-    assert_eq!(
-        identify_event["person_properties"]["initial_referrer"],
-        "adwords"
-    );
-    assert_eq!(
-        identify_event["person_properties"]["first_seen_source"],
-        "landing-page"
-    );
+    assert!(identify_event["person_properties"]["initial_referrer"].is_null());
+    assert!(identify_event["person_properties"]["first_seen_source"].is_null());
     assert_eq!(
         identify_event["person_properties"]["signup_source"],
         "product"
@@ -459,10 +447,7 @@ async fn posthog_js_identify_transitions_anonymous_person() -> Result<(), Box<dy
         identified_event["person_properties"]["email"],
         "js-transition@example.com"
     );
-    assert_eq!(
-        identified_event["person_properties"]["initial_referrer"],
-        "adwords"
-    );
+    assert!(identified_event["person_properties"]["initial_referrer"].is_null());
 
     let client = Client::builder().timeout(Duration::from_secs(2)).build()?;
     let person_response = client
@@ -478,14 +463,8 @@ async fn posthog_js_identify_transitions_anonymous_person() -> Result<(), Box<dy
         person["record"]["properties"]["email"],
         "js-transition@example.com"
     );
-    assert_eq!(
-        person["record"]["properties"]["initial_referrer"],
-        "adwords"
-    );
-    assert_eq!(
-        person["record"]["properties_set_once"]["first_seen_source"],
-        "landing-page"
-    );
+    assert!(person["record"]["properties"]["initial_referrer"].is_null());
+    assert!(person["record"]["properties_set_once"]["first_seen_source"].is_null());
     assert_eq!(
         person["record"]["properties_set_once"]["signup_source"],
         "product"
@@ -665,7 +644,7 @@ async fn posthog_js_session_replay_output_is_playable() -> Result<(), Box<dyn st
     let distinct_id = "js-replay-playback-user";
     let (pipeline_endpoint, mut pipeline_rx, pipeline_handle) = spawn_pipeline_stub().await?;
     let (address, server_handle) = spawn_app_with_options(
-        pipeline_endpoint,
+        pipeline_endpoint.clone(),
         Some(api_key.to_string()),
         Some("/s/".to_string()),
         None,
@@ -693,7 +672,11 @@ async fn posthog_js_session_replay_output_is_playable() -> Result<(), Box<dyn st
         .into());
     }
 
-    let events = collect_events_until(&mut pipeline_rx, 1, Duration::from_secs(15)).await?;
+    let mut events = collect_events_until(&mut pipeline_rx, 1, Duration::from_secs(15)).await?;
+    // The browser waits for its final acknowledged recording upload before exiting.
+    while let Ok(mut batch) = pipeline_rx.try_recv() {
+        events.append(&mut batch);
+    }
     let replay_event = events
         .iter()
         .find(|event| event["event"] == "$snapshot_items")
@@ -713,22 +696,35 @@ async fn posthog_js_session_replay_output_is_playable() -> Result<(), Box<dyn st
         "expected at least a full snapshot and one follow-up event, got {snapshot_items:?}"
     );
     assert!(
-        snapshot_items.iter().any(|event| event["type"] == 2),
-        "expected replay output to contain an rrweb full snapshot: {snapshot_items:?}"
+        snapshot_items.iter().any(|event| {
+            event["type"] == 2 && event["cv"] == "2024-10" && event["data"].is_string()
+        }),
+        "expected the pinned SDK's compressed rrweb full snapshot"
     );
 
-    let mut replay_file = NamedTempFile::new()?;
-    replay_file.write_all(serde_json::to_string(snapshot_items)?.as_bytes())?;
-    replay_file.flush()?;
-
+    // Serve the warehouse response using the captured rows, preserving the SDK's
+    // compression. The shipped replay API and player must decode these themselves.
+    let (sql, _queries, sql_handle) = spawn_replay_sql_stub(events).await?;
+    let config = hogflare::replay::ReplayConfig::new(
+        "account".into(),
+        "bucket".into(),
+        "test-token".into(),
+        None,
+        Some(500),
+        Some(sql),
+    )?;
+    let (replay_address, replay_handle) = spawn_app_with_replay(pipeline_endpoint, config).await?;
     let playback_output = Command::new("bun")
         .arg("run")
         .arg("verify_rrweb_playback.js")
         .current_dir("tests/js_client")
-        .env("HOGFLARE_REPLAY_EVENTS_FILE", replay_file.path())
+        .env("HOGFLARE_HOST", format!("http://{replay_address}"))
+        .env("HOGFLARE_API_KEY", api_key)
+        .env("HOGFLARE_DISTINCT_ID", distinct_id)
         .output()
         .await?;
 
+    cleanup(replay_handle, sql_handle).await;
     if !playback_output.status.success() {
         return Err(format!(
             "rrweb playback script exited with status {:?}\nrecord stdout:\n{}\nrecord stderr:\n{}\nplayback stdout:\n{}\nplayback stderr:\n{}",

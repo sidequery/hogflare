@@ -6,7 +6,25 @@ Hogflare includes a host-side importer for backfilling an existing PostHog proje
 - groups as `$groupidentify` rows
 - historical events from HogQL with original `timestamp`, `created_at`, and PostHog event `uuid` when available
 
-The importer writes historical rows directly to the pipeline. It does not mutate Worker Durable Object state.
+By default the importer writes historical rows directly to the pipeline. For a migration that will receive live SDK traffic, use `--hydrate-live` to seed the Worker’s person and group Durable Objects from the same source records.
+
+## Live identity cutover
+
+Set `POSTHOG_API_KEY` on the Worker to the destination project and configure its `HOGFLARE_IMPORT_TOKEN` secret. Pass the same secret to the importer through its environment. Set `IMPORT_LIVE_URL` to the Worker’s HTTPS origin and `HOGFLARE_API_KEY` to the destination project token. Local fixtures also support HTTP on loopback. Use the import secret only on the importer and Worker.
+
+1. Run `import_posthog --hydrate-live` with the normal source and target settings. Each person keeps their source person key, distinct IDs, creation time when present, and properties. Numeric IDs remain local to each store. Group properties are installed under their type and key. Both the SDK and the flag evaluator use these records on their next request.
+2. Run `import_posthog --verify-live` immediately before switching SDK hosts. Verification reads the source persons and groups again, resolves every alias on the destination, checks the stored person key and source properties, and compares group properties. This mode leaves the destination unchanged and skips historical events. The final count reports the number of persons and groups verified.
+3. Switch the SDK to the Worker once both passes complete. Revoke the import secret when migration is complete.
+
+To compare rollouts, point `IMPORT_FLAG_EXPECTATIONS_FILE` at a local JSON file containing sampled assignments from the source project before running `--verify-live`. The importer evaluates the same IDs and groups through the destination SDK flags endpoint using the hydrated properties. Missing flags and changed variants fail verification.
+
+```json
+[
+  { "distinct_id": "member-1", "groups": { "company": "acme" }, "expected": { "beta-access": true, "checkout": "control" } }
+]
+```
+
+Use a destination with no overlapping live identities for the initial import. Identity conflicts return HTTP 409 and stop the import. Existing person and group properties are preserved. A retry can finish partially installed aliases without overwriting newer live edits. Re-run verification after any interruption. The check covers the records selected by import limits and offsets. Group membership on future captures still comes from the SDK’s `$groups` context.
 
 ## Required Inputs
 
@@ -54,7 +72,7 @@ Production imports require R2 SQL target checks by default. The importer uses st
 
 Retry behavior is intentionally conservative. Import sends are not blindly retried after a transport or response error because the pipeline may have accepted the batch even if the client did not receive the response. The importer aligns its wait window to the Cloudflare Pipeline sink rolling policy when `IMPORT_CLOUDFLARE_API_TOKEN` can read Pipelines. Without that API access, it uses `IMPORT_PIPELINE_FLUSH_SECS`, defaulting conservatively to 300 seconds. The wait is `max(60s, 2 * flush + 30s)`, unless `IMPORT_TARGET_WAIT_SECS` is set explicitly.
 
-The local state file makes normal same-machine resumes cheap, but it is not a substitute for target checks if the state file is lost, multiple importers run concurrently, or a send has an unknown commit state.
+The local state file scopes each checkpoint to its source project, destination streams and tables, and destination project identity. An existing checkpoint from another project is ignored. Older unscoped checkpoints require target checks to reconcile. All target lookups use the destination API key, including retries and snapshot lookups. If the destination API key is omitted, target checks only consider rows with a null key; reserve this legacy mode for a dedicated warehouse.
 
 ## Dry Run
 

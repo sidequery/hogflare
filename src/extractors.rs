@@ -71,6 +71,23 @@ where
 
 pub(crate) trait ApplyApiKey {
     fn ensure_api_key(&mut self, api_key: &str);
+    fn project_key(&self) -> Option<&str>;
+}
+
+impl AppState {
+    pub(crate) fn check_ingest_key(
+        &self,
+        supplied: Option<&str>,
+    ) -> Result<(), PayloadExtractorError> {
+        if self
+            .ingest_project_token
+            .as_deref()
+            .is_some_and(|expected| Some(expected) != supplied)
+        {
+            return Err(PayloadExtractorError::WrongProject);
+        }
+        Ok(())
+    }
 }
 
 fn apply_api_key<T: ApplyApiKey>(items: &mut [T], api_key: Option<&str>) {
@@ -201,6 +218,8 @@ pub enum PayloadExtractorError {
     UnsupportedCompression(String),
     #[error("missing signature header")]
     MissingSignature,
+    #[error("invalid project token")]
+    WrongProject,
     #[error("signature verification failed")]
     InvalidSignature,
 }
@@ -209,7 +228,9 @@ impl IntoResponse for PayloadExtractorError {
     fn into_response(self) -> axum::response::Response {
         warn!(error = %self, "failed to parse PostHog payload");
         match self {
-            PayloadExtractorError::MissingSignature | PayloadExtractorError::InvalidSignature => {
+            PayloadExtractorError::WrongProject
+            | PayloadExtractorError::MissingSignature
+            | PayloadExtractorError::InvalidSignature => {
                 let body = Json(ErrorResponse {
                     status: 0,
                     error: self.to_string(),
@@ -254,6 +275,9 @@ where
             parse_posthog_body_with_compression::<T>(&headers, &decoded, query_compression)?;
         let header_api_key = header_api_key(&headers);
         apply_api_key(&mut payloads, header_api_key.as_deref());
+        for item in &payloads {
+            state.check_ingest_key(item.project_key())?;
+        }
         let sent_at = header_sent_at(&headers);
 
         Ok(PostHogPayload {
@@ -843,6 +867,9 @@ fn decompress_zlib(data: &[u8]) -> Result<Vec<u8>, PayloadExtractorError> {
 }
 
 impl ApplyApiKey for CaptureRequest {
+    fn project_key(&self) -> Option<&str> {
+        self.api_key.as_deref()
+    }
     fn ensure_api_key(&mut self, api_key: &str) {
         if self.api_key.is_none() {
             self.api_key = Some(api_key.to_string());
@@ -851,6 +878,9 @@ impl ApplyApiKey for CaptureRequest {
 }
 
 impl ApplyApiKey for IdentifyRequest {
+    fn project_key(&self) -> Option<&str> {
+        self.api_key.as_deref()
+    }
     fn ensure_api_key(&mut self, api_key: &str) {
         if self.api_key.is_none() {
             self.api_key = Some(api_key.to_string());
@@ -859,6 +889,9 @@ impl ApplyApiKey for IdentifyRequest {
 }
 
 impl ApplyApiKey for GroupIdentifyRequest {
+    fn project_key(&self) -> Option<&str> {
+        self.api_key.as_deref()
+    }
     fn ensure_api_key(&mut self, api_key: &str) {
         if self.api_key.is_none() {
             self.api_key = Some(api_key.to_string());
@@ -867,6 +900,9 @@ impl ApplyApiKey for GroupIdentifyRequest {
 }
 
 impl ApplyApiKey for AliasRequest {
+    fn project_key(&self) -> Option<&str> {
+        self.api_key.as_deref()
+    }
     fn ensure_api_key(&mut self, api_key: &str) {
         if self.api_key.is_none() {
             self.api_key = Some(api_key.to_string());
@@ -875,6 +911,9 @@ impl ApplyApiKey for AliasRequest {
 }
 
 impl ApplyApiKey for EngageRequest {
+    fn project_key(&self) -> Option<&str> {
+        self.api_key.as_deref()
+    }
     fn ensure_api_key(&mut self, api_key: &str) {
         if self.api_key.is_none() {
             self.api_key = Some(api_key.to_string());
@@ -907,12 +946,17 @@ mod tests {
         .unwrap();
 
         AppState {
+            reviewer: Default::default(),
+            insights: Default::default(),
+            flag_control: Default::default(),
+            import_token: None,
             pipeline: Arc::new(pipeline),
             persons_pipeline: None,
             replay: None,
             analytics: None,
             posthog_team_id: None,
             decide_api_token: None,
+            ingest_project_token: None,
             session_recording_endpoint: None,
             signing_secret: None,
             person_store: Arc::new(NoopPersonStore),
@@ -921,6 +965,58 @@ mod tests {
             group_type_map: crate::groups::GroupTypeMap::default(),
             feature_flags: Arc::new(crate::feature_flags::FeatureFlagStore::empty()),
         }
+    }
+
+    #[tokio::test]
+    async fn configured_project_rejects_other_sdk_tokens_on_every_ingress_family() {
+        use tower_service::Service;
+        let mut state = test_state();
+        state.ingest_project_token = Some("phc_owner".into());
+        let mut app = crate::router(state);
+        for (path, payload) in [
+            (
+                "/capture",
+                json!({"api_key":"phc_other", "event":"clicked","distinct_id":"u"}),
+            ),
+            (
+                "/e",
+                json!({"event":"clicked","properties":{"distinct_id":"u","token":"phc_other"}}),
+            ),
+            (
+                "/batch",
+                json!({"api_key":"phc_owner","batch":[{"distinct_id":"u","event":"ok"},
+                {"api_key":"phc_other","event":"invalid","distinct_id":"u"}]}),
+            ),
+            ("/flags", json!({"token":"phc_other","distinct_id":"u"})),
+            ("/decide", json!({"distinct_id":"u"})),
+            (
+                "/s",
+                json!({"token":"phc_other","event":"$snapshot","distinct_id":"u",
+                "properties":{"$session_id":"session","$snapshot_data":[{"type":2,"data":{}}]}}),
+            ),
+        ] {
+            let request = Request::post(path)
+                .header("content-type", "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap();
+            assert_eq!(
+                app.call(request).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED,
+                "{path}"
+            );
+        }
+        for path in ["/array/phc_other/config", "/array/phc_other/config.js"] {
+            let request = Request::get(path).body(Body::empty()).unwrap();
+            assert_eq!(
+                app.call(request).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED,
+                "{path}"
+            );
+        }
+        let request = Request::get("/array/phc_owner/config")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(app.call(request).await.unwrap().status(), StatusCode::OK);
     }
 
     #[tokio::test]

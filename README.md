@@ -2,7 +2,7 @@
 
 <img src="hog.png" alt="Hogflare" width="220">
 
-Hogflare is a warehouse-native PostHog alternative that runs on Cloudflare. Point existing PostHog SDKs at a Worker to capture events and exceptions, resolve persons and groups, evaluate feature flags, capture and replay session recordings, and write queryable product analytics data to R2 Data Catalog Iceberg tables.
+Hogflare is warehouse-native product analytics and session replay for Cloudflare. A Worker receives PostHog SDK traffic and maintains persons, groups, and flags. Events and person history land in the project's Iceberg tables. The reviewer UI uses R2 SQL for recordings and a native SQLCtx/DuckDB service for charts and error investigations.
 
 It is built for teams that want PostHog-compatible analytics primitives in their own Cloudflare lakehouse, without operating the full PostHog stack.
 
@@ -10,11 +10,11 @@ It is built for teams that want PostHog-compatible analytics primitives in their
 
 ## Product Surface
 
-- PostHog-compatible SDK endpoints: `/capture`, `/identify`, `/alias`, `/batch`, `/e`, `/i/v0/e`, `/engage`, `/groups`, `/s`
+- SDK capture through the legacy endpoints and the capture v1 analytics and AI event endpoints. See [SDK compatibility](docs/posthog-compatibility.md) for versions and limits.
 - Stateful persons and groups: `$set`, `$set_once`, `$unset`, aliasing, group properties, group slots, and append-only person snapshots
-- Feature flags and remote config: `/array/:token/config`, `/flags`, and `/decide`
-- Error tracking: manual and automatic PostHog exception capture, normalized error events, grouped issue rollups, and append-only issue status
-- Product analytics: a first-party `/analytics` dashboard backed by the repo's semantic models and incremental DuckDB pre-aggregations
+- Feature flags and remote config with a reviewer interface for evaluating drafts, publishing changes, and restoring revisions
+- Error tracking with an issues inbox, occurrence stacks, release-specific source maps, replay links, and issue status
+- Product analytics with event and property filters, period comparisons, shareable saved insights, and drill-down to contributing sessions
 - Session replay: PostHog recording ingestion and playback plus an R2 SQL-backed explorer for sessions, event search, funnels, friction signals, and person journeys
 - Warehouse output: event rows and person snapshots in R2 Data Catalog-backed Iceberg/Parquet tables
 - Cloudflare-native enrichment: IP, geo, colo, ASN, and related request metadata
@@ -37,6 +37,10 @@ Hogflare is not a full PostHog clone. It does not try to ship PostHog's complete
 
 - [Deployment](docs/deployment.md): Cloudflare Pipeline setup, Wrangler config, secrets, deployment, verification, local fake pipeline, and cleanup.
 - [Product Analytics](docs/product-analytics.md): dashboard routes, warehouse configuration, semantic queries, and incremental pre-aggregation.
+- [Saved insights](docs/saved-insights.md) and [feature flags](docs/feature-flags.md) describe the project-scoped reviewer workflows.
+- [Error tracking](docs/error-tracking.md) covers issue triage, affected sessions, and resolving occurrences. [Source maps](docs/source-maps.md) explains how to associate a release's minified frames with its source.
+- [Data lifecycle](docs/data-lifecycle.md) covers retention, person erasure, and verification of remaining Iceberg files.
+- [Deployment qualification](docs/qualification.md) includes the capture-to-chart canary and separate ordinary-event and recording workloads.
 - [Session Replay](docs/session-replay.md): replay ingestion, explorer UI, API routes, filters, and local demo commands.
 - [PostHog Compatibility](docs/posthog-compatibility.md): SDK setup, endpoint behavior, error tracking, persons, groups, feature flags, signing, and enrichment.
 - [Import Existing PostHog Data](docs/import-posthog.md): host-side backfill importer for existing PostHog projects.
@@ -74,7 +78,11 @@ flowchart TB
     EventsPipeline --> EventsR2["R2 Data Catalog<br/>events table"]
     PersonsPipeline --> PersonsR2["R2 Data Catalog<br/>persons table"]
 
-    WebUI["Hogflare UI"] -->|"R2 SQL"| EventsR2
+    WebUI["Authenticated reviewer UI"] --> Worker
+    Worker -->|"replay queries"| EventsR2
+    Worker -->|"authenticated analytics and issue queries"| Query["Native query service · SQLCtx / DuckDB"]
+    Query --> EventsR2
+    Query --> PersonsR2
     Models["Semantic Models<br/>models/*.yml"] --> EventsR2
     Models --> PersonsR2
     Consumers["DuckDB / R2 SQL / BI"] --> Models
@@ -98,6 +106,8 @@ REPLAY_DEMO_PORT=4666 bun scripts/replay_demo_stub.mjs
 
 ```bash
 APP_ADDR=127.0.0.1:4567 \
+POSTHOG_API_KEY=phc_demo \
+HOGFLARE_ALLOW_LOCAL_REVIEW=1 \
 CLOUDFLARE_PIPELINE_ENDPOINT=http://127.0.0.1:4666/ \
 HOGFLARE_REPLAY_ACCOUNT_ID=demo-account \
 HOGFLARE_REPLAY_BUCKET=demo-bucket \

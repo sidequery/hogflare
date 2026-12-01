@@ -11,14 +11,68 @@ pub struct FeatureFlagEvaluationOptions {
     pub evaluation_environments: Option<HashSet<String>>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct FeatureFlagStore {
     flags: Vec<FeatureFlagDefinition>,
+    configuration: Value,
+}
+
+impl Default for FeatureFlagStore {
+    fn default() -> Self {
+        Self::empty()
+    }
 }
 
 impl FeatureFlagStore {
     pub fn empty() -> Self {
-        Self { flags: Vec::new() }
+        Self {
+            flags: Vec::new(),
+            configuration: serde_json::json!({"flags": []}),
+        }
+    }
+
+    pub fn configuration(&self) -> &Value {
+        &self.configuration
+    }
+
+    pub(crate) fn validate_rollouts(&self) -> Result<(), String> {
+        for flag in &self.flags {
+            let percentages = flag
+                .rollout_percentage
+                .into_iter()
+                .chain(flag.conditions.iter().filter_map(|c| c.rollout_percentage))
+                .chain(flag.variants.iter().map(|v| v.rollout_percentage))
+                .chain(
+                    flag.conditions
+                        .iter()
+                        .flat_map(|c| c.variants.iter().map(|v| v.rollout_percentage)),
+                );
+            if percentages.into_iter().any(|p| !(0.0..=100.0).contains(&p)) {
+                return Err(format!("{} has a rollout outside 0–100%.", flag.key));
+            }
+            for variants in
+                std::iter::once(&flag.variants).chain(flag.conditions.iter().map(|c| &c.variants))
+            {
+                if variants.is_empty() {
+                    continue;
+                }
+                let mut keys = HashSet::new();
+                if variants
+                    .iter()
+                    .any(|v| v.key.trim().is_empty() || !keys.insert(&v.key))
+                {
+                    return Err(format!("{} needs unique variant keys.", flag.key));
+                }
+                let sum: f64 = variants.iter().map(|v| v.rollout_percentage).sum();
+                if (sum - 100.0).abs() > 0.000001 {
+                    return Err(format!(
+                        "{} needs variant percentages totaling 100%.",
+                        flag.key
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -26,17 +80,23 @@ impl FeatureFlagStore {
     }
 
     pub fn from_json(raw: &str) -> Result<Self, serde_json::Error> {
-        let trimmed = raw.trim();
-        if trimmed.starts_with('[') {
-            let mut flags: Vec<FeatureFlagDefinition> = serde_json::from_str(trimmed)?;
-            normalize_flags(&mut flags, &HashMap::new());
-            return Ok(Self { flags });
-        }
+        let configuration: Value = serde_json::from_str(raw)?;
+        Self::from_configuration(configuration)
+    }
 
-        let mut parsed: FeatureFlagConfig = serde_json::from_str(trimmed)?;
+    pub fn from_configuration(configuration: Value) -> Result<Self, serde_json::Error> {
+        let mut parsed: FeatureFlagConfig = if configuration.is_array() {
+            FeatureFlagConfig {
+                flags: serde_json::from_value(configuration.clone())?,
+                group_type_mapping: HashMap::new(),
+            }
+        } else {
+            serde_json::from_value(configuration.clone())?
+        };
         normalize_flags(&mut parsed.flags, &parsed.group_type_mapping);
         Ok(Self {
             flags: parsed.flags,
+            configuration,
         })
     }
 
@@ -103,6 +163,8 @@ pub struct FeatureFlagDefinition {
     #[serde(default)]
     pub conditions: Vec<FeatureFlagCondition>,
     #[serde(default)]
+    pub early_exit: bool,
+    #[serde(default)]
     pub group_type: Option<String>,
     #[serde(default)]
     pub evaluation_environments: Option<Vec<String>>,
@@ -131,6 +193,12 @@ pub struct FeatureFlagVariant {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct FeatureFlagCondition {
+    #[serde(
+        default,
+        rename = "aggregation_group_type_index",
+        deserialize_with = "read_target"
+    )]
+    target: Target,
     #[serde(default)]
     pub properties: Vec<PropertyFilter>,
     #[serde(default)]
@@ -141,8 +209,42 @@ pub struct FeatureFlagCondition {
     pub variant: Option<String>,
 }
 
+// PostHog uses an absent condition target to inherit the flag setting, an
+// explicit null to target a person, and an integer to target a group type.
+#[derive(Debug, Clone, Default)]
+enum Target {
+    #[default]
+    Inherit,
+    Person,
+    GroupIndex(i64),
+    Group(String),
+}
+
+fn read_target<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Target, D::Error> {
+    Ok(match Option::<i64>::deserialize(d)? {
+        Some(index) => Target::GroupIndex(index),
+        None => Target::Person,
+    })
+}
+
+fn default_target(flag: &FeatureFlagDefinition) -> Target {
+    if let Some(name) = &flag.group_type {
+        return Target::Group(name.clone());
+    }
+    match flag
+        .filters
+        .as_ref()
+        .and_then(|f| f.aggregation_group_type_index)
+    {
+        Some(index) => Target::GroupIndex(index),
+        None => Target::Person,
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 struct PostHogFlagFilters {
+    #[serde(default)]
+    early_exit: Option<bool>,
     #[serde(default)]
     groups: Vec<FeatureFlagCondition>,
     #[serde(default)]
@@ -178,6 +280,9 @@ fn normalize_flags(
 ) {
     for flag in flags {
         if let Some(filters) = flag.filters.clone() {
+            if let Some(early_exit) = filters.early_exit {
+                flag.early_exit = early_exit;
+            }
             if flag.conditions.is_empty() && !filters.groups.is_empty() {
                 flag.conditions = filters.groups;
             }
@@ -215,6 +320,18 @@ fn normalize_flags(
             }
         }
 
+        let inherited = default_target(flag);
+        for condition in &mut flag.conditions {
+            match &condition.target {
+                Target::Inherit => condition.target = inherited.clone(),
+                Target::GroupIndex(index) => {
+                    if let Some(name) = group_type_from_mapping(group_type_mapping, *index) {
+                        condition.target = Target::Group(name);
+                    }
+                }
+                _ => {}
+            }
+        }
         normalize_embedded_payloads(flag);
     }
 }
@@ -349,11 +466,20 @@ fn evaluate_flag(flag: &FeatureFlagDefinition, ctx: &FeatureFlagContext) -> Flag
     }
 
     if !flag.conditions.is_empty() {
+        let mut missed_rollout = None;
         for (index, condition) in flag.conditions.iter().enumerate() {
-            if !properties_match(&condition.properties, ctx, flag.group_type.as_deref()) {
-                continue;
+            let outcome = evaluate_condition(flag, condition, ctx, &payloads, Some(index));
+            match outcome.reason.as_deref() {
+                Some("match") => return outcome,
+                Some("out_of_rollout") if flag.early_exit => return outcome,
+                Some("out_of_rollout") => {
+                    missed_rollout.get_or_insert(outcome);
+                }
+                _ => {}
             }
-            return evaluate_condition(flag, condition, ctx, &payloads, Some(index));
+        }
+        if let Some(missed) = missed_rollout {
+            return missed;
         }
         return build_evaluation(
             flag,
@@ -368,6 +494,7 @@ fn evaluate_flag(flag: &FeatureFlagDefinition, ctx: &FeatureFlagContext) -> Flag
     evaluate_condition(
         flag,
         &FeatureFlagCondition {
+            target: default_target(flag),
             properties: Vec::new(),
             rollout_percentage: flag.rollout_percentage,
             variants: flag.variants.clone(),
@@ -387,18 +514,22 @@ fn evaluate_condition(
     condition_index: Option<usize>,
 ) -> FlagEvaluation {
     let active = flag.active;
-    let hash_id = match resolve_hash_id(flag, ctx) {
-        Some(id) => id,
-        None => {
-            return build_evaluation(
-                flag,
-                Value::Bool(false),
-                None,
-                active,
-                Some("no_match".to_string()),
-                condition_index,
-            );
-        }
+    let (hash_id, group_type) = match &condition.target {
+        Target::Person => (Some(&ctx.distinct_id), None),
+        Target::Group(name) => (ctx.groups.get(name), Some(name.as_str())),
+        Target::Inherit | Target::GroupIndex(_) => (None, None),
+    };
+    let Some(hash_id) =
+        hash_id.filter(|_| properties_match(&condition.properties, ctx, group_type))
+    else {
+        return build_evaluation(
+            flag,
+            Value::Bool(false),
+            None,
+            active,
+            Some("no_match".into()),
+            condition_index,
+        );
     };
 
     let rollout = condition
@@ -407,8 +538,8 @@ fn evaluate_condition(
         .unwrap_or(100.0);
 
     let salt = flag.salt.as_deref().unwrap_or("");
-    let bucket = bucket_for(&flag.key, &hash_id, salt);
-    let allowed = bucket < rollout.max(0.0).min(100.0);
+    let bucket = bucket_for(&flag.key, hash_id, salt);
+    let allowed = rollout >= 100.0 || bucket < rollout;
 
     if !allowed {
         return build_evaluation(
@@ -440,7 +571,7 @@ fn evaluate_condition(
             );
         }
 
-        if let Some(selected) = pick_variant(variants, &flag.key, &hash_id) {
+        if let Some(selected) = pick_variant(variants, &flag.key, hash_id) {
             let payload = variant_payloads.get(&selected).cloned();
             return build_evaluation(
                 flag,
@@ -461,13 +592,6 @@ fn evaluate_condition(
         Some("match".to_string()),
         condition_index,
     )
-}
-
-fn resolve_hash_id(flag: &FeatureFlagDefinition, ctx: &FeatureFlagContext) -> Option<String> {
-    if let Some(group_type) = &flag.group_type {
-        return ctx.groups.get(group_type).cloned();
-    }
-    Some(ctx.distinct_id.clone())
 }
 
 fn properties_match(
@@ -929,6 +1053,54 @@ mod tests {
 
         let variant_bucket = bucket_for("multi", "user-1", "variant");
         assert!((variant_bucket - 33.73287381849952).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn percentage_misses_only_stop_under_early_exit() {
+        let rules = json!([
+            {"rollout_percentage":0, "properties":[{"key":"tier","value":"pro"}]},
+            {"rollout_percentage":100}
+        ]);
+        let store = FeatureFlagStore::from_configuration(json!([
+            {"key":"default", "filters":{"groups":rules}},
+            {"key":"early", "filters":{"early_exit":true,"groups":rules}}
+        ]))
+        .unwrap();
+        for (tier, early, index) in [("pro", false, 0), ("free", true, 1)] {
+            let ctx = context_with_props(json!({"tier":tier}).as_object().unwrap().clone());
+            let details = store.evaluate(&ctx).to_flag_details(2);
+            assert_eq!(details["default"]["enabled"], true);
+            assert_eq!(details["default"]["reason"]["condition_index"], 1);
+            assert_eq!(details["early"]["enabled"], early);
+            assert_eq!(details["early"]["reason"]["condition_index"], index);
+        }
+    }
+
+    #[test]
+    fn mixed_targets_fall_through_when_the_group_is_missing() {
+        let store = FeatureFlagStore::from_configuration(json!({
+            "group_type_mapping": {"0":"company"},
+            "flags": [{
+                "key": "mixed",
+                "filters": {
+                    "aggregation_group_type_index": 0,
+                    "early_exit": true,
+                    "groups": [
+                        {"rollout_percentage": 0},
+                        {"aggregation_group_type_index": null, "rollout_percentage": 100}
+                    ]
+                }
+            }]
+        }))
+        .unwrap();
+        let mut ctx = context_with_props(Map::new());
+        let without_group = &store.evaluate(&ctx).to_flag_details(2)["mixed"];
+        assert_eq!(without_group["enabled"], true);
+        assert_eq!(without_group["reason"]["condition_index"], 1);
+        ctx.groups.insert("company".into(), "acme".into());
+        let with_group = &store.evaluate(&ctx).to_flag_details(2)["mixed"];
+        assert_eq!(with_group["enabled"], false);
+        assert_eq!(with_group["reason"]["condition_index"], 0);
     }
 
     #[test]

@@ -33,7 +33,38 @@ await client.shutdown();
 
 ### Other SDKs
 
-Set the SDK host/base URL to your Worker (`https://<your-worker>.workers.dev`) and use your project API key. Most SDKs use either `api_host` for browser/mobile clients or `host` for server clients.
+Set the SDK's host/base URL to the Worker and use the deployed project's public token. A configured `POSTHOG_API_KEY` binds each ingestion, feature evaluation and remote configuration request to that project. Deploy a separate Worker and Durable Object namespace for each project.
+
+| Client | Capture protocol | Repository integration coverage |
+| --- | --- | --- |
+| JS Web 1.373.4 | Legacy browser capture | Browser SDK capture, identity, groups, exceptions, and replay recording using the standard bundle and a separate page origin |
+| Node 5.34.1 | Legacy batch | Capture, groups and remote flag evaluation |
+| Node 6.2.1 | Capture v1 | Analytics and AI lanes using the official Node SDK |
+| Python 8.6.0 | Capture v1 | Analytics and AI lanes using the official Python SDK (`uv run --script tests/validate_python_sdk.py --binary target/debug/hogflare`) |
+| iOS 4.2.1 | Capture v1 | An official SDK flush on iOS Simulator reaches the analytics pipeline with its UUID, user and custom property. See the [simulator check](#ios-simulator-check). |
+| Go 2, Rust 1, Android 4, Flutter 6, Kotlin Multiplatform 0.12 | Capture v1 | Shared wire protocol; no SDK-specific integration suite in this repository |
+
+PostHog publishes the versions that select each capture protocol in its [SDK matrix](https://posthog.com/docs/libraries#sdk-versions-and-capture-v1).
+
+### iOS simulator check
+
+On Apple silicon with Swift 6.2 or later, set `HOGFLARE_IOS_SIMULATOR` to a booted test simulator's UDID. From the repository root, build the pinned SDK fixture and run the native router against a local pipeline receiver.
+
+```sh
+export HOGFLARE_IOS_SIMULATOR="<test-simulator-udid>"
+scratch="$PWD/target/ios-client"
+swift build --package-path tests/ios_client --scratch-path "$scratch" \
+  --sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+  --triple arm64-apple-ios15.0-simulator --product HogflareMobileCapture
+HOGFLARE_IOS_CLIENT="$scratch/out/Products/Debug-iphonesimulator/HogflareMobileCapture" \
+  mbx test --locked --test ios_capture -- --ignored
+```
+
+### Capture v1
+
+`POST /i/v1/analytics/events` and `POST /i/v1/ai/events` accept the bearer project token, request ID, attempt, request timestamp, SDK info, user agent and a JSON batch with a creation timestamp and per-event UUIDs. Both endpoints accept gzip, deflate, Brotli and Zstandard. Results are keyed by canonical event UUID. Invalid requests fail before any rows are written. Content errors drop the affected events individually. Repeated UUIDs within a batch keep the first event and report the duplicate count. Temporary pipeline failures return `retry` for the valid events sent to that pipeline. See the [upstream wire format](https://posthog.com/docs/api/capture-v1).
+
+The raw pipeline is at-least-once. A retry keeps the original UUID, including after an ambiguous network acknowledgment. Use the project and UUID together as the warehouse event identity. The AI endpoint captures ordinary-sized AI event rows; Hogflare does not provide PostHog's AI observability product. Cookieless events requesting PostHog's server-side anonymization are dropped with `cookieless_mode_not_enabled`.
 
 ## Ingestion Endpoints
 
@@ -58,7 +89,7 @@ Error tracking semantic models:
 - `error_events` normalizes `$exception` rows into exception type, value, stack frame, fingerprint, user, session, URL, SDK, and grouping fields.
 - `error_issues` groups exception events into issue rollups with first/last seen, event count, affected users, affected sessions, latest sample, and status.
 
-Issue status is append-only. `PATCH /errors/api/issues/:fingerprint/status` writes a trusted `$error_issue_status` event with `status` set to `active`, `resolved`, or `ignored`; `error_issues` derives the latest trusted status for that project. The request must include an `api_key` identifying the project and an `x-hogflare-debug-token` header matching `PERSON_DEBUG_TOKEN`. Status updates are disabled when that token is not configured. Client-captured events named `$error_issue_status` are retained as ordinary events but cannot change issue state.
+The [Errors inbox](error-tracking.md) lets signed-in reviewers inspect occurrences and set an issue to `active`, `resolved`, or `ignored`. Each update appends a trusted `$error_issue_status` event. The `error_issues` model uses the latest trusted status for the project. Automation can also use `PATCH /errors/api/issues/:fingerprint/status` with the deployment's `api_key` and an `x-hogflare-debug-token` header matching `PERSON_DEBUG_TOKEN`. Client-captured events named `$error_issue_status` are retained as ordinary events and cannot change issue state.
 
 ## Persons
 
@@ -82,7 +113,7 @@ The Durable Object is the source of truth for the current person record. When `C
 
 Feature flags and SDK remote config are evaluated in the Worker and exposed via `/array/:token/config`, `/decide`, and `/flags`.
 
-Configuration is a JSON blob in `HOGFLARE_FEATURE_FLAGS`. It can be either:
+`HOGFLARE_FEATURE_FLAGS` supplies the initial configuration. Reviewers can edit flags, preview evaluations and publish revisions in the [feature flag editor](feature-flags.md). The initial JSON accepts either form:
 
 - `{ "flags": [ ... ] }`
 - `[ ... ]`
@@ -125,12 +156,7 @@ Request fields honored by `/flags` and `/decide`:
 
 ## Bucketing
 
-Rollout bucketing is deterministic:
-
-- Hash: `sha1("{salt}:{hash_id}")`
-- `hash_id` is `distinct_id` for person flags, or the group key when `group_type` is set
-- Bucket: `hash % 100`
-- `salt` defaults to the flag `key` if not provided
+See [feature flag management](feature-flags.md) for bucketing, release conditions, evaluation preview, revision history and rollback.
 
 Example:
 

@@ -1,26 +1,48 @@
 models:
   - name: first_event_retention
     sql: |
-      with event_base as (
+      with latest_profiles as (
+        select * from (
+          select *, row_number() over (
+            partition by team_id, api_key, person_id order by updated_at desc, version desc, created_at desc
+          ) as profile_rank from {{ persons_table }}
+        ) where profile_rank = 1
+      ),
+      linked_ids as (
+        select * from (
+          select team_id, api_key, person_id, linked_id, row_number() over (
+            partition by team_id, api_key, linked_id order by updated_at desc, version desc, created_at desc
+          ) as id_rank from latest_profiles, unnest(distinct_ids) as ids(linked_id)
+        ) where id_rank = 1
+      ),
+      event_base as (
         select
-          distinct_id as actor_id,
-          date_trunc('day', coalesce(timestamp, created_at)) as event_day
-        from {{ events_table }}
-        where coalesce(timestamp, created_at) is not null
+          e.team_id, e.api_key, coalesce(l.person_id, e.person_id, e.distinct_id) as actor_id,
+          cast(coalesce(e.timestamp, e.created_at) as date) as event_day
+        from (
+          select * from {{ events_table }}
+          qualify uuid is null or row_number() over (
+            partition by team_id, api_key, uuid order by created_at, timestamp
+          ) = 1
+        ) e left join linked_ids l
+          on e.team_id is not distinct from l.team_id and e.api_key is not distinct from l.api_key
+          and e.distinct_id = l.linked_id
+        where coalesce(e.timestamp, e.created_at) is not null
+          and e.event not in ('$identify', '$groupidentify', '$create_alias', '$engage', '$snapshot', '$snapshot_items', '$error_issue_status')
       ),
       cohorts as (
         select
-          actor_id,
+          team_id, api_key, actor_id,
           min(event_day) as cohort_day
         from event_base
-        group by actor_id
+        group by team_id, api_key, actor_id
       ),
       activity_days as (
         select
-          actor_id,
+          team_id, api_key, actor_id,
           event_day as activity_day
         from event_base
-        group by actor_id, event_day
+        group by team_id, api_key, actor_id, event_day
       ),
       cohort_sizes as (
         select
@@ -37,20 +59,26 @@ models:
           count(activity_days.actor_id) as active_users
         from cohorts
         join activity_days on cohorts.actor_id = activity_days.actor_id
+          and cohorts.team_id is not distinct from activity_days.team_id
+          and cohorts.api_key is not distinct from activity_days.api_key
         where activity_days.activity_day >= cohorts.cohort_day
         group by cohorts.cohort_day, activity_days.activity_day
+      ),
+      periods(period_day) as (
+        values (0),(1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11),(12),(13),(14),(15),
+          (16),(17),(18),(19),(20),(21),(22),(23),(24),(25),(26),(27),(28),(29),(30)
       )
       select
-        cast(retained.cohort_day as varchar) || ':' || cast(retained.period_day as varchar) as retention_id,
-        retained.cohort_day,
-        retained.activity_day,
-        retained.period_day,
-        retained.active_users,
+        cast(cohort_sizes.cohort_day as varchar) || ':' || cast(periods.period_day as varchar) as retention_id,
+        cohort_sizes.cohort_day,
+        cohort_sizes.cohort_day + periods.period_day as activity_day,
+        periods.period_day,
+        coalesce(retained.active_users, 0) as active_users,
         cohort_sizes.cohort_size,
-        cast(retained.active_users as double) / nullif(cohort_sizes.cohort_size, 0) as retention_rate
-      from retained
-      join cohort_sizes on retained.cohort_day = cohort_sizes.cohort_day
-      where retained.period_day between 0 and 30
+        cast(coalesce(retained.active_users, 0) as double) / nullif(cohort_sizes.cohort_size, 0) as retention_rate
+      from cohort_sizes cross join periods
+      left join retained on retained.cohort_day = cohort_sizes.cohort_day and retained.period_day = periods.period_day
+      where periods.period_day = 0 or cohort_sizes.cohort_day + periods.period_day < current_date
     description: Daily first-event retention, implemented with R2 SQL-supported grouping instead of SELECT DISTINCT.
     primary_key: retention_id
     default_time_dimension: cohort_day
@@ -75,6 +103,18 @@ models:
         granularity: day
 
     metrics:
+      - name: day_1_eligible_users
+        agg: sum
+        sql: cohort_size
+        filters: ["period_day = 1"]
+      - name: day_7_eligible_users
+        agg: sum
+        sql: cohort_size
+        filters: ["period_day = 7"]
+      - name: day_30_eligible_users
+        agg: sum
+        sql: cohort_size
+        filters: ["period_day = 30"]
       - name: cohort_users
         agg: sum
         sql: cohort_size

@@ -72,6 +72,11 @@ pub enum GroupError {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 pub trait GroupStore: Send + Sync {
+    async fn hydrate_import(&self, _group: &GroupRecord) -> Result<(), GroupError> {
+        Err(GroupError::Message(
+            "live group store is unavailable".into(),
+        ))
+    }
     async fn apply_update(&self, update: GroupUpdate) -> Result<GroupSnapshot, GroupError>;
     async fn get_snapshot(
         &self,
@@ -115,6 +120,14 @@ impl MemoryGroupStore {
 #[cfg(not(target_arch = "wasm32"))]
 #[async_trait]
 impl GroupStore for MemoryGroupStore {
+    async fn hydrate_import(&self, group: &GroupRecord) -> Result<(), GroupError> {
+        self.records
+            .write()
+            .await
+            .entry((group.group_type.clone(), group.group_key.clone()))
+            .or_insert_with(|| group.clone());
+        Ok(())
+    }
     async fn apply_update(&self, update: GroupUpdate) -> Result<GroupSnapshot, GroupError> {
         let key = (update.group_type.clone(), update.group_key.clone());
         let mut records = self.records.write().await;
@@ -218,6 +231,19 @@ mod durable {
                     self.state.storage().put(RECORD_KEY, record).await?;
                     Response::from_json(&serde_json::json!({ "ok": true }))
                 }
+                (Method::Post, "/import") => {
+                    let group: GroupRecord = req.json().await?;
+                    if self
+                        .state
+                        .storage()
+                        .get::<GroupRecord>(RECORD_KEY)
+                        .await?
+                        .is_none()
+                    {
+                        self.state.storage().put(RECORD_KEY, group).await?;
+                    }
+                    Response::from_json(&true)
+                }
                 _ => Response::error("not found", 404),
             }
         }
@@ -287,6 +313,17 @@ mod durable {
 
     #[async_trait(?Send)]
     impl GroupStore for DurableGroupStore {
+        async fn hydrate_import(&self, group: &GroupRecord) -> Result<(), GroupError> {
+            self.request_json::<bool>(
+                &group.group_type,
+                &group.group_key,
+                Method::Post,
+                "/import",
+                Some(group),
+            )
+            .await?;
+            Ok(())
+        }
         async fn apply_update(&self, update: GroupUpdate) -> Result<GroupSnapshot, GroupError> {
             self.request_json::<serde_json::Value>(
                 &update.group_type,

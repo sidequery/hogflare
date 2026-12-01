@@ -6,7 +6,7 @@ models:
         from (
           select
             *,
-            row_number() over (partition by person_id order by updated_at desc, version desc, created_at desc) as profile_rank
+            row_number() over (partition by team_id, api_key, person_id order by updated_at desc, version desc, created_at desc) as profile_rank
           from {{ persons_table }}
           where person_id is not null
         )
@@ -14,15 +14,19 @@ models:
       ),
       identity_map as (
         select
+          identity_team_id,
+          identity_api_key,
           resolved_person_id,
           canonical_distinct_id,
           linked_distinct_id
         from (
           select
+            team_id as identity_team_id,
+            api_key as identity_api_key,
             person_id as resolved_person_id,
             canonical_distinct_id,
             distinct_id as linked_distinct_id,
-            row_number() over (partition by distinct_id order by updated_at desc, version desc, created_at desc) as identity_rank
+            row_number() over (partition by team_id, api_key, distinct_id order by updated_at desc, version desc, created_at desc) as identity_rank
           from latest_profiles,
           unnest(distinct_ids) as identity_distinct_ids(distinct_id)
           where distinct_id is not null
@@ -35,7 +39,7 @@ models:
           event as event_type,
           distinct_id as actor_id,
           person_id,
-          coalesce(person_id, identity_map.resolved_person_id) as resolved_person_id,
+          coalesce(identity_map.resolved_person_id, person_id) as resolved_person_id,
           identity_map.canonical_distinct_id,
           coalesce(timestamp, created_at) as event_time,
           date_trunc('day', coalesce(timestamp, created_at)) as activity_day,
@@ -52,8 +56,15 @@ models:
           coalesce(json_extract_string(properties, '$.$os'), json_extract_string(properties, '$.os')) as os,
           coalesce(json_extract_string(properties, '$.$device_type'), json_extract_string(properties, '$.device_type')) as device_type,
           coalesce(json_extract_string(properties, '$.$geoip_country_code'), json_extract_string(properties, '$.country')) as geo_country_code
-        from {{ events_table }}
-        left join identity_map on distinct_id = identity_map.linked_distinct_id
+        from (
+          select * from {{ events_table }}
+          qualify uuid is null or row_number() over (
+            partition by team_id, api_key, uuid order by created_at, timestamp
+          ) = 1
+        ) as event_source
+        left join identity_map on event_source.distinct_id = identity_map.linked_distinct_id
+          and event_source.team_id is not distinct from identity_map.identity_team_id
+          and event_source.api_key is not distinct from identity_map.identity_api_key
         where coalesce(timestamp, created_at) is not null
       ),
       fallback_events as (

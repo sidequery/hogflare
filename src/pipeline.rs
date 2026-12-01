@@ -24,6 +24,7 @@ use crate::models::{
 };
 use crate::persons::PersonSnapshot;
 
+#[cfg(not(target_arch = "wasm32"))]
 const PIPELINE_MAX_RETRIES: usize = 3;
 
 #[derive(Clone)]
@@ -230,7 +231,11 @@ impl PersonPipelineRecord {
     ) -> Option<Self> {
         let record = snapshot.record.as_ref()?;
         Some(Self {
-            uuid: Uuid::new_v4().to_string(),
+            uuid: Uuid::new_v5(
+                &Uuid::NAMESPACE_OID,
+                format!("{}:{}", event.uuid, record.uuid).as_bytes(),
+            )
+            .to_string(),
             team_id: record.team_id,
             source: "hogflare",
             operation: operation.into(),
@@ -296,10 +301,19 @@ pub struct PipelineEvent {
     pub extra: std::collections::HashMap<String, Value>,
 }
 
+fn sdk_event_id(extra: &std::collections::HashMap<String, Value>) -> String {
+    extra
+        .get("uuid")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .unwrap_or_else(Uuid::new_v4)
+        .to_string()
+}
+
 impl PipelineEvent {
     pub fn from_capture(payload: CaptureRequest) -> Self {
         Self {
-            uuid: Uuid::new_v4().to_string(),
+            uuid: sdk_event_id(&payload.extra),
             team_id: None,
             source: "posthog",
             event: payload.event,
@@ -324,7 +338,7 @@ impl PipelineEvent {
 
     pub fn from_identify(payload: IdentifyRequest) -> Self {
         Self {
-            uuid: Uuid::new_v4().to_string(),
+            uuid: sdk_event_id(&payload.extra),
             team_id: None,
             source: "posthog",
             event: "$identify".to_string(),
@@ -359,7 +373,7 @@ impl PipelineEvent {
         );
 
         Self {
-            uuid: Uuid::new_v4().to_string(),
+            uuid: sdk_event_id(&extra),
             team_id: None,
             source: "posthog",
             event: "$groupidentify".to_string(),
@@ -387,7 +401,7 @@ impl PipelineEvent {
         extra.insert("alias".to_string(), Value::String(payload.alias.clone()));
 
         Self {
-            uuid: Uuid::new_v4().to_string(),
+            uuid: sdk_event_id(&extra),
             team_id: None,
             source: "posthog",
             event: "$create_alias".to_string(),
@@ -426,7 +440,7 @@ impl PipelineEvent {
         }
 
         Self {
-            uuid: Uuid::new_v4().to_string(),
+            uuid: sdk_event_id(&extra),
             team_id: None,
             source: "posthog",
             event: "$engage".to_string(),
@@ -458,7 +472,7 @@ impl PipelineEvent {
         extra: std::collections::HashMap<String, Value>,
     ) -> Self {
         Self {
-            uuid: Uuid::new_v4().to_string(),
+            uuid: sdk_event_id(&extra),
             team_id: None,
             source: "posthog",
             event,
@@ -497,6 +511,15 @@ impl PipelineEvent {
         person_created_at: Option<DateTime<Utc>>,
         person_properties: Option<Value>,
     ) -> Self {
+        let identified = person_id.is_some()
+            && self
+                .properties
+                .as_ref()
+                .and_then(|props| props.get("$is_identified"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+        self.extra
+            .insert("hogflare_person_identified".into(), Value::Bool(identified));
         if let Some(person_id) = person_id {
             self.person_id = Some(person_id);
         }

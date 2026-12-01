@@ -1,0 +1,133 @@
+const { test, expect } = require("bun:test");
+const { readFile } = require("node:fs/promises");
+const { join } = require("node:path");
+const { chromium } = require("playwright");
+
+// Exercise the shipped page in Chromium. The HTTP fixture deliberately records
+// query parameters so a view that silently loses filters cannot pass.
+test("author, explore and reopen a project insight", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    const src = join(__dirname, "../../src");
+    const template = await readFile(join(src, "app_ui.html"), "utf8");
+    const nav = await readFile(join(src, "reviewer_nav.html"), "utf8");
+    const css = await readFile(join(src, "reviewer.css"), "utf8");
+    const html = template.replace("<!-- reviewer-navigation -->", () => nav);
+    const js = await readFile(join(src, "insights_ui.js"), "utf8");
+    const uncaught = [];
+    const requests = [];
+    let saved;
+    let degraded = false;
+    let readinessChecks = 0;
+    page.on("pageerror", error => uncaught.push(error.message));
+    await page.route("**/*", async route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === "/analytics") return route.fulfill({contentType:"text/html", body:html});
+      if (url.pathname === "/static/reviewer.css") return route.fulfill({contentType:"text/css", body:css});
+      if (url.pathname === "/static/insights-ui.js") return route.fulfill({contentType:"text/javascript", body:js});
+      if (url.pathname === "/replay/api/event-catalog") {
+        return route.fulfill({json:{events:[{name:"Workspace Created", count:36}]}});
+      }
+      if (url.pathname === "/analytics/api/insights") {
+        if (route.request().method() === "POST") {
+          saved = { ...route.request().postDataJSON(), id:"demo-insight" };
+          return route.fulfill({ status:201, json:saved });
+        }
+        return route.fulfill({json:{insights:[saved], next_cursor:null}});
+      }
+      if (url.pathname === "/analytics/api/insights/demo-insight") return route.fulfill({json:saved});
+      if (url.pathname === "/analytics/api/readiness") {
+        readinessChecks += 1;
+        return route.fulfill({json:{status:"degraded", checks:[{name:"warehouse", status:"unavailable", detail:"Check the Iceberg catalog connection."}]}});
+      }
+      if (url.pathname === "/analytics/api/charts") {
+        if (degraded) return route.fulfill({status:503, json:{error:"Query service unavailable"}});
+        const query = Object.fromEntries(url.searchParams);
+        requests.push(query);
+        if (query.panel === "contributors") {
+          return route.fulfill({json:{contributors:[{distinct_id:"alex", identity_id:"person-a", session_id:"session-a", event:"Workspace Created", created_at:"2026-05-12T03:00:00Z"}], has_more:false}});
+        }
+        const focus = {metric:query.metric, metric_label:"Users", dimension:"events.event_type", dimension_label:"Event", granularity:"day"};
+        const response = {focus, summary:[], series:[], breakdowns:[]};
+        if (query.panel === "summary") response.summary = [
+          {label:"Users", value:12, previous_value:9, display_value:"12", model:"events", metric:"unique_users", semantic_ref:"events.unique_users"},
+        ];
+        if (query.panel === "series") response.series = [
+          {bucket:"2026-05-11", focused_value:4, previous_value:3},
+          {bucket:"2026-05-12", focused_value:8, previous_value:6},
+        ];
+        if (query.panel === "focus_breakdown") response.breakdowns = [
+          {title:"tier", model:"events", dimension:"property:tier", metric:query.metric, rows:[{label:"Pro", value:12, percent:100}]},
+        ];
+        return route.fulfill({json:response});
+      }
+      return route.abort();
+    });
+    await page.goto("http://hogflare.test/analytics?date_from=2026-05-11T12%3A00%3A00Z&date_to=2026-05-13T00%3A00%3A00Z");
+    await page.getByRole("button", {name:"All events · Total events"}).click();
+    const editor = page.getByRole("dialog", {name:"Edit insight"});
+    await editor.getByLabel("Event", {exact:true}).fill("Workspace Created");
+    await editor.locator("option[value='Workspace Created']").waitFor({state:"attached"});
+    await editor.getByLabel("Measure").selectOption("events.unique_users");
+    await editor.getByLabel("Filter by event property").fill("plan");
+    await editor.getByLabel("Property equals").fill("paid");
+    await editor.getByLabel("Break down by event property").fill("tier");
+    await editor.getByLabel("Compare with the previous period").check();
+    await editor.getByRole("button", {name:"Apply"}).click();
+    await page.getByRole("button", {name:"Pro 12"}).click();
+    await page.getByRole("link", {name:"Activity for alex"}).waitFor();
+    let query = requests.findLast(request => request.panel === "contributors");
+    expect(query).toMatchObject({event_name:"Workspace Created", metric:"events.unique_users", property_key:"plan", property_value:"paid", breakdown_property:"tier", breakdown_value:"Pro", compare_previous:"true"});
+    const link = new URL(await page.getByRole("link", {name:/View session/}).getAttribute("href"), page.url());
+    expect(link.searchParams.get("event_at")).toBe("2026-05-12T03:00:00Z");
+    await page.getByRole("button", {name:"Close", exact:true}).click();
+    await page.getByRole("button", {name:/Explore 2026-05-11 UTC/}).press("Enter");
+    await page.getByRole("link", {name:"Activity for alex"}).waitFor();
+    query = requests.findLast(request => request.panel === "contributors");
+    expect(query.date_from).toBe("2026-05-11T12:00:00.000Z");
+    expect(query.date_to).toBe("2026-05-13T00:00:00.000Z");
+    expect(query.bucket_from).toBe("2026-05-11T00:00:00.000Z");
+    expect(query.bucket_to).toBe("2026-05-12T00:00:00.000Z");
+    await page.getByLabel("Contribution period").selectOption("previous");
+    await page.getByRole("link", {name:"Activity for alex"}).waitFor();
+    query = requests.findLast(request => request.panel === "contributors");
+    expect(query.date_from).toBe("2026-05-10T00:00:00.000Z");
+    expect(query.bucket_from).toBe("2026-05-09T12:00:00.000Z");
+    await page.getByRole("button", {name:"Close", exact:true}).click();
+    await page.getByRole("button", {name:"Explore people and sessions"}).click();
+    await page.getByRole("link", {name:"Activity for alex"}).waitFor();
+    expect(requests.findLast(request => request.panel === "contributors").bucket_from).toBeUndefined();
+    await page.getByRole("button", {name:"Close", exact:true}).click();
+    await page.getByRole("button", {name:"Save insight"}).click();
+    await page.getByLabel("Insight name").fill("Paid workspace adoption");
+    await page.getByRole("button", {name:"Save", exact:true}).click();
+    await page.waitForURL("**/analytics?insight=demo-insight");
+    expect(saved.query).toMatchObject({date_from:"2026-05-11T12:00:00.000Z", property_value:"paid", metric:"events.unique_users"});
+    await page.getByRole("button", {name:"Saved insights"}).click();
+    await page.getByRole("link", {name:"Paid workspace adoption"}).click();
+    await page.reload();
+    await page.getByRole("button", {name:"Workspace Created · Unique people"}).waitFor();
+    expect(await page.locator("#activeTitle").innerText()).toBe("Paid workspace adoption");
+    await page.getByLabel("Date range", {exact:true}).last().click();
+    await page.getByRole("button", {name:"Past 7d", exact:true}).click();
+    await page.getByRole("button", {name:"Save insight", exact:true}).click();
+    await page.getByLabel("Insight name").fill("Weekly adoption");
+    await page.getByRole("button", {name:"Save", exact:true}).click();
+    await page.waitForURL("**/analytics?insight=demo-insight");
+    expect(saved.query.date_preset).toBe("7d");
+    expect(saved.query.date_from).toBeUndefined();
+    degraded = true;
+    await page.reload();
+    await page.getByRole("alert").waitFor();
+    expect(await page.getByRole("alert").innerText()).toContain("Query service unavailable");
+    expect(readinessChecks).toBe(0);
+    await page.getByRole("button", {name:"Check connections"}).click();
+    await page.getByText("Check the Iceberg catalog connection.").waitFor();
+    expect(readinessChecks).toBe(1);
+    expect(uncaught).toEqual([]);
+  } finally {
+    await browser.close();
+  }
+}, 30_000);

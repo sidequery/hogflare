@@ -1,0 +1,230 @@
+use std::collections::BTreeMap;
+
+use axum::{
+    extract::{DefaultBodyLimit, FromRef, Path, Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::get,
+    Json, Router,
+};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use uuid::Uuid;
+
+#[cfg(target_arch = "wasm32")]
+mod durable;
+#[cfg(not(target_arch = "wasm32"))]
+mod file;
+#[cfg(target_arch = "wasm32")]
+pub use durable::InsightDurableObject;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use durable::InsightStore;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use file::InsightStore;
+
+impl FromRef<crate::AppState> for InsightStore {
+    fn from_ref(state: &crate::AppState) -> Self {
+        state.insights.clone()
+    }
+}
+
+pub(crate) fn routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    InsightStore: FromRef<S>,
+{
+    Router::new()
+        .route("/analytics/api/insights", get(list).post(create))
+        .route("/analytics/api/insights/:id", get(open))
+        .layer(DefaultBodyLimit::max(32 * 1024))
+}
+
+// Store the URL-shaped query definition. Only fields interpreted by the analyst UI
+// belong here; a reopened insight always gets its project scope from the reviewer.
+const QUERY_FIELDS: &[&str] = &[
+    "date_preset",
+    "date_from",
+    "date_to",
+    "granularity",
+    "metric",
+    "dimension",
+    "event_name",
+    "distinct_id",
+    "session_id",
+    "url",
+    "semantic_filters",
+    "property_key",
+    "property_value",
+    "breakdown_property",
+    "compare_previous",
+    "limit",
+];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewInsight {
+    name: String,
+    query: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct SavedInsight {
+    id: String,
+    name: String,
+    query: BTreeMap<String, String>,
+    created_at: String,
+    url: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Page {
+    insights: Vec<SavedInsight>,
+    next_cursor: Option<String>,
+}
+
+impl Page {
+    fn from_rows(mut rows: Vec<SavedInsight>, limit: usize) -> Self {
+        let has_more = rows.len() > limit;
+        rows.truncate(limit);
+        let next_cursor = rows.last().filter(|_| has_more).map(|row| row.id.clone());
+        Self {
+            insights: rows,
+            next_cursor,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+enum Operation {
+    Save(SavedInsight),
+    Open(String),
+    List {
+        cursor: Option<String>,
+        limit: usize,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum Output {
+    One(SavedInsight),
+    Page(Page),
+    Missing,
+}
+
+#[derive(Deserialize)]
+struct Scope {
+    api_key: String,
+    cursor: Option<String>,
+    limit: Option<usize>,
+}
+
+fn error(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({"error": message}))).into_response()
+}
+
+fn parse_id(id: &str) -> Option<String> {
+    Uuid::parse_str(id).ok().map(|uuid| uuid.to_string())
+}
+
+#[cfg_attr(target_arch = "wasm32", worker::send)]
+async fn create(
+    State(store): State<InsightStore>,
+    Query(scope): Query<Scope>,
+    Json(body): Json<NewInsight>,
+) -> Response {
+    let name = body.name.trim();
+    if name.is_empty() || name.chars().count() > 120 {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "Use a name between 1 and 120 characters.",
+        );
+    }
+    if body
+        .query
+        .keys()
+        .any(|key| !QUERY_FIELDS.contains(&key.as_str()))
+    {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "The insight contains an unsupported query field.",
+        );
+    }
+    let now = Utc::now();
+    let mut random = [0; 10];
+    if getrandom::getrandom(&mut random).is_err() {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not allocate an insight ID.",
+        );
+    }
+    // UUIDv7 makes the same newest-first cursor work in the directory and DO stores.
+    let id = uuid::Builder::from_unix_timestamp_millis(now.timestamp_millis() as u64, &random)
+        .into_uuid()
+        .to_string();
+    let record = SavedInsight {
+        url: format!("/analytics?insight={id}"),
+        id,
+        name: name.to_string(),
+        query: body.query,
+        created_at: now.to_rfc3339(),
+    };
+    execute(store, scope, Operation::Save(record), StatusCode::CREATED).await
+}
+
+#[cfg_attr(target_arch = "wasm32", worker::send)]
+async fn list(State(store): State<InsightStore>, Query(scope): Query<Scope>) -> Response {
+    let cursor = match &scope.cursor {
+        Some(raw) => match parse_id(raw) {
+            Some(id) => Some(id),
+            None => return error(StatusCode::BAD_REQUEST, "Invalid insight cursor."),
+        },
+        None => None,
+    };
+    let limit = scope.limit.unwrap_or(50).clamp(1, 100);
+    execute(
+        store,
+        scope,
+        Operation::List { cursor, limit },
+        StatusCode::OK,
+    )
+    .await
+}
+
+#[cfg_attr(target_arch = "wasm32", worker::send)]
+async fn open(
+    State(store): State<InsightStore>,
+    Query(scope): Query<Scope>,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(id) = parse_id(&id) else {
+        return error(StatusCode::NOT_FOUND, "Insight not found.");
+    };
+    execute(store, scope, Operation::Open(id), StatusCode::OK).await
+}
+
+async fn execute(
+    store: InsightStore,
+    scope: Scope,
+    operation: Operation,
+    status: StatusCode,
+) -> Response {
+    if scope.api_key.trim().is_empty() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "A project is required to use saved insights.",
+        );
+    }
+    match store.execute(&scope.api_key, operation).await {
+        Ok(Output::Missing) => error(StatusCode::NOT_FOUND, "Insight not found."),
+        Ok(output) => (status, Json(output)).into_response(),
+        Err(err) => {
+            tracing::error!(error = %err, "saved insight storage unavailable");
+            error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Saved insight storage is unavailable.",
+            )
+        }
+    }
+}

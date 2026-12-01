@@ -1,0 +1,93 @@
+use super::*;
+use axum::{http::HeaderMap, routing::post, Json, Router};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deployed_worker_forwards_authenticated_project_charts(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _runtime = WRANGLER_TEST.lock().await;
+    // Use the same compatibility date as deployment. Some valid Web Fetch
+    // options are rejected by workerd under earlier compatibility dates.
+    let compatibility_date = include_str!("../../wrangler.toml.example")
+        .lines()
+        .find(|line| line.starts_with("compatibility_date"))
+        .ok_or("missing deployment date")?;
+    let query_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let query_origin = format!("http://{}", query_listener.local_addr()?);
+    let query_service = Router::new().route("/internal/query", post(
+        |headers: HeaderMap, Json(query): Json<Value>| async move {
+            if headers.get("authorization").and_then(|value| value.to_str().ok()) != Some("Bearer test-query-token") {
+                return Err(StatusCode::UNAUTHORIZED);
+            }
+            if query["api_key"] != PROJECT || query["event_name"] != "signup" {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            Ok(Json(json!({
+                "focus":{"metric":"events.capture_events","metric_label":"Signups","dimension":"event","dimension_label":"Event","granularity":"day"},
+                "series":[], "summary":[], "breakdowns":[]
+            })))
+        },
+    ));
+    let query_process =
+        tokio::spawn(async move { axum::serve(query_listener, query_service).await });
+    let temp = TempDir::new()?;
+    let root = temp.path();
+    let bundle = std::env::current_dir()?.join("build");
+    // Copy the original module into this fixture's directory. The identity test
+    // prepares its separate .mjs shim and can run in parallel.
+    let source = fs::read_to_string(bundle.join("index.js"))?.replacen(
+        "import source wasmModule from",
+        "import wasmModule from",
+        1,
+    );
+    fs::write(root.join("index.mjs"), source)?;
+    fs::copy(bundle.join("index_bg.wasm"), root.join("index_bg.wasm"))?;
+    let config = root.join("wrangler.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+name = "hogflare-chart-test"
+main = "index.mjs"
+{compatibility_date}
+[vars]
+CLOUDFLARE_PIPELINE_ENDPOINT = "{query_origin}"
+HOGFLARE_QUERY_URL = "{query_origin}"
+HOGFLARE_QUERY_TOKEN = "test-query-token"
+POSTHOG_API_KEY = "{PROJECT}"
+HOGFLARE_REVIEWER_PASSWORD = "{PASSWORD}"
+"#
+        ),
+    )?;
+    let port = reserve_port()?;
+    let mut worker = spawn_wrangler_dev(&config, port, root)?;
+    wait_for_health(port, &mut worker).await?;
+    let client = Client::builder().timeout(Duration::from_secs(5)).build()?;
+    let path = format!("http://127.0.0.1:{port}/analytics/api/charts?event_name=signup");
+    assert_eq!(
+        client.get(&path).send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let chart: Value = client
+        .get(&path)
+        .basic_auth("reviewer", Some(PASSWORD))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(chart["focus"]["metric_label"], "Signups");
+    assert_eq!(
+        client
+            .get(&path)
+            .basic_auth("reviewer", Some(PASSWORD))
+            .query(&[("api_key", "other")])
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    shutdown_wrangler(&mut worker).await;
+    cleanup_wrangler(&mut worker).await;
+    query_process.abort();
+    Ok(())
+}

@@ -2,11 +2,32 @@
 
 ## Quick Start
 
+The supported deployment has one project per Worker. The Worker owns SDK ingestion, Durable Objects, replay reads and the authenticated reviewer UI. A native query service runs SQLCtx and DuckDB over the same Iceberg warehouse for analytics and issue investigation. Both use the same `POSTHOG_API_KEY`. The query service exposes no SDK capture endpoints. Cloudflare now calls Pipelines, R2 Data Catalog and R2 SQL **Basin Pipelines, Basin Catalog and Basin SQL**. Existing resources continue to work. [Cloudflare Basin](https://developers.cloudflare.com/basin/)
+
 1. Create R2 Data Catalog-backed Pipelines resources.
 2. Copy `wrangler.toml.example` to `wrangler.toml` and set the stream endpoints.
-3. Set Wrangler secrets.
-4. Build and deploy the Worker.
-5. Send a capture/identify verification flow and query the Iceberg tables.
+3. Deploy the native query service and configure reviewer access as described below.
+4. Set Wrangler secrets, then build and deploy the Worker.
+5. Send a capture/identify verification flow and check warehouse, chart and replay readiness.
+
+### Deploy the query service
+
+Set `POSTHOG_API_KEY`, `HOGFLARE_QUERY_TOKEN`, `HOGFLARE_ANALYTICS_ACCOUNT_ID`, `HOGFLARE_ANALYTICS_BUCKET` and `HOGFLARE_ANALYTICS_R2_SQL_TOKEN` in the service host's environment. Use a separate random query-service token and warehouse credential. Optional `HOGFLARE_ANALYTICS_EVENTS_TABLE` and `HOGFLARE_ANALYTICS_PERSONS_TABLE` select the same tables as the Worker. The default names are `default.hogflare_events` and `default.hogflare_persons`.
+
+```bash
+docker compose --profile analytics up --build -d query-service
+curl -fsS http://127.0.0.1:4871/healthz
+```
+
+Put the service behind an HTTPS reverse proxy or a Cloudflare Tunnel and configure `HOGFLARE_QUERY_URL` on the Worker to that origin, for example `https://query.example.com`. Use end-to-end TLS outside loopback. The service admits only authenticated queries at `POST /internal/query` and independently enforces its configured project. Set its matching `HOGFLARE_QUERY_TOKEN` as a Worker secret. Query clients and warehouse credentials stay server-side. The Compose port is bound to loopback and the named volume stores rollups and uploaded source maps. Run one writer per volume.
+
+The native service can also be built with `cargo build --release --bin query_service`. Deploy the binary alongside `scripts/` and `models/`, set `HOGFLARE_APP_DIR` to that directory, and supply either `uv` or an interpreter with the script's pinned dependencies via `HOGFLARE_ANALYTICS_PYTHON`. Set `HOGFLARE_QUERY_ADDR` to override the default `127.0.0.1:4871`.
+
+### Reviewer sign-in and project scope
+
+Configure `POSTHOG_API_KEY` as the one SDK project this deployment serves. Set `HOGFLARE_REVIEWER_PASSWORD` as a Worker secret. Browse the Worker origin over HTTPS and sign in when prompted with username **reviewer** and that password. The browser reuses the same-origin login for the reviewer's API calls. Separate deployments, identity namespaces and credentials are required for separate projects. For command-line review requests use HTTP Basic, for example `curl --user reviewer "$HOGFLARE_URL/analytics/api/readiness"` (curl prompts for the password). The SDK project token is public and does not grant reviewer access.
+
+Worker reviewer pages and reads are disabled until configured. On a native development server explicitly bound to loopback, set `HOGFLARE_ALLOW_LOCAL_REVIEW=1` and `POSTHOG_API_KEY` to enable passwordless review from a loopback hostname. Use a reviewer password for other network interfaces. Restarting native development ingestion resets its in-memory identities. Use the Worker for durable production ingestion.
 
 The examples below use stable table names for a fresh deployment: `default.hogflare_events` and `default.hogflare_persons`. If you use versioned names during migration, substitute those names consistently in the sink commands and queries.
 
@@ -71,45 +92,7 @@ Copy the example and fill in the stream endpoints:
 cp wrangler.toml.example wrangler.toml
 ```
 
-```toml
-name = "hogflare"
-main = "build/index.js" # generated entrypoint from worker-build for the Rust worker
-compatibility_date = "2025-01-09"
-
-[vars]
-CLOUDFLARE_PIPELINE_ENDPOINT = "https://<stream-id>.ingest.cloudflare.com"
-CLOUDFLARE_PERSONS_PIPELINE_ENDPOINT = "https://<persons-stream-id>.ingest.cloudflare.com"
-CLOUDFLARE_PIPELINE_TIMEOUT_SECS = "10"
-
-# Optional
-# POSTHOG_TEAM_ID = "1"
-# POSTHOG_GROUP_TYPE_0 = "company"
-# POSTHOG_GROUP_TYPE_1 = "team"
-# POSTHOG_GROUP_TYPE_2 = "project"
-# POSTHOG_GROUP_TYPE_3 = "org"
-# POSTHOG_GROUP_TYPE_4 = "workspace"
-# POSTHOG_SESSION_RECORDING_ENDPOINT = "/s/"
-
-[[durable_objects.bindings]]
-name = "PERSONS"
-class_name = "PersonDurableObject"
-
-[[durable_objects.bindings]]
-name = "PERSON_ID_COUNTER"
-class_name = "PersonIdCounterDurableObject"
-
-[[durable_objects.bindings]]
-name = "GROUPS"
-class_name = "GroupDurableObject"
-
-[[migrations]]
-tag = "v1"
-new_sqlite_classes = ["PersonDurableObject"]
-
-[[migrations]]
-tag = "v2"
-new_sqlite_classes = ["PersonIdCounterDurableObject", "GroupDurableObject"]
-```
+Keep the Durable Object bindings and all migrations from [the example](../wrangler.toml.example), including the saved insights and flag configuration stores. When upgrading an existing Worker, append the new bindings and migration to the existing configuration.
 
 ## Configuration Reference
 
@@ -120,7 +103,7 @@ new_sqlite_classes = ["PersonIdCounterDurableObject", "GroupDurableObject"]
 | `CLOUDFLARE_PERSONS_PIPELINE_ENDPOINT` | No | Persons stream endpoint. Set this to write person snapshots to Iceberg. |
 | `CLOUDFLARE_PERSONS_PIPELINE_AUTH_TOKEN` | No | Falls back to `CLOUDFLARE_PIPELINE_AUTH_TOKEN` when omitted. |
 | `CLOUDFLARE_PIPELINE_TIMEOUT_SECS` | No | Defaults to 10 seconds. |
-| `POSTHOG_API_KEY` | No | Default project token returned by `/decide` when request/header token is absent. |
+| `POSTHOG_API_KEY` | For the reviewer UI and query service | Project token for this deployment. |
 | `POSTHOG_TEAM_ID` | No | Optional team id attached to event and person rows. |
 | `POSTHOG_GROUP_TYPE_0..4` | No | Maps PostHog group types to `group0..group4`; set `POSTHOG_GROUP_TYPE_0=company` to populate `group0` for company groups. |
 | `POSTHOG_SESSION_RECORDING_ENDPOINT` | No | Returned in `/decide` session recording config. |
@@ -128,10 +111,13 @@ new_sqlite_classes = ["PersonIdCounterDurableObject", "GroupDurableObject"]
 | `HOGFLARE_REPLAY_BUCKET` | No | R2 bucket name backing the R2 Data Catalog warehouse. |
 | `HOGFLARE_REPLAY_R2_SQL_TOKEN` | No | R2 SQL/Data Catalog token used server-side to query replay rows. Store as a secret. |
 | `HOGFLARE_REPLAY_EVENTS_TABLE` | No | Iceberg events table queried by replay APIs. Defaults to `default.hogflare_events`. |
-| `HOGFLARE_REPLAY_QUERY_LIMIT` | No | Maximum snapshot rows a replay API request can read. Defaults to `5000`. |
+| `HOGFLARE_REPLAY_QUERY_LIMIT` | No | Maximum rows per warehouse query page. Exact recording lookups can read multiple pages. Defaults to `5000`. |
 | `POSTHOG_SIGNING_SECRET` | No | Enables HMAC request signature checks. |
 | `PERSON_DEBUG_TOKEN` | No | Enables authenticated administrative endpoints: `/__debug/person/:id` and error issue status updates. |
 | `HOGFLARE_FEATURE_FLAGS` | No | JSON flag config used by `/decide` and `/flags`. |
+| `HOGFLARE_QUERY_URL` | For Worker analytics and issues | HTTPS origin of the native query service. |
+| `HOGFLARE_QUERY_TOKEN` | For the query tier | Shared service credential. Configure at both ends. |
+| `HOGFLARE_REVIEWER_PASSWORD` | For reviewer access | Browser Basic credential for the single project's reviewer. |
 
 ## Secrets
 
@@ -147,6 +133,8 @@ bunx wrangler secret put POSTHOG_SIGNING_SECRET
 bunx wrangler secret put PERSON_DEBUG_TOKEN
 bunx wrangler secret put HOGFLARE_FEATURE_FLAGS
 bunx wrangler secret put HOGFLARE_REPLAY_R2_SQL_TOKEN
+bunx wrangler secret put HOGFLARE_QUERY_TOKEN
+bunx wrangler secret put HOGFLARE_REVIEWER_PASSWORD
 ```
 
 ## Deploy
@@ -160,9 +148,9 @@ bunx wrangler deploy
 
 ```bash
 export HOGFLARE_URL="https://<your-worker>.workers.dev"
-export HOGFLARE_API_KEY="phc_verify_$(date -u +%Y%m%d%H%M%S)"
-export HOGFLARE_ANON_ID="${HOGFLARE_API_KEY}_anon"
-export HOGFLARE_USER_ID="${HOGFLARE_API_KEY}_user"
+export HOGFLARE_API_KEY="$POSTHOG_API_KEY"
+export HOGFLARE_ANON_ID="verify_anon_$(date -u +%Y%m%d%H%M%S)"
+export HOGFLARE_USER_ID="verify_user_$(date -u +%Y%m%d%H%M%S)"
 ```
 
 Send an anonymous capture:
@@ -230,6 +218,10 @@ bunx wrangler r2 sql query "$R2_WAREHOUSE" \
 ```
 
 Expected result: the three event rows share one `person_id`, and the persons table has `capture`, `identify`, `capture` snapshots. After identify, `distinct_ids` should include both the anonymous and identified IDs.
+
+`GET /healthz` reports process liveness. Sign in and open **Filters → Connection status**, or request `GET /analytics/api/readiness`, to check the project warehouse, analytics and replay. The checks actually read the warehouse and request a trend from the query tier. An empty warehouse and an unavailable one have separate statuses. To confirm fresh delivery, send a uniquely named event and wait for it in the Events explorer after the configured sink roll interval. The latest warehouse event time identifies the last visible row and may represent an older import.
+
+The [deployment qualification guide](qualification.md) runs the SDK-to-chart and replay checks against a deployment URL and provides a separate workload benchmark.
 
 ## Local Development
 

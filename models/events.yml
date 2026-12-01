@@ -6,7 +6,9 @@ models:
         from (
           select
             *,
-            row_number() over (partition by person_id order by updated_at desc, version desc, created_at desc) as profile_rank
+            row_number() over (partition by team_id, api_key, person_id order by updated_at desc, version desc, created_at desc) as profile_rank,
+            min(case when operation = 'identify' then updated_at end)
+              over (partition by team_id, api_key, person_id) as first_identified_at
           from {{ persons_table }}
           where person_id is not null
         )
@@ -14,15 +16,21 @@ models:
       ),
       identity_map as (
         select
+          identity_team_id,
+          identity_api_key,
+          first_identified_at,
           resolved_person_id,
           canonical_distinct_id,
           linked_distinct_id
         from (
           select
+            team_id as identity_team_id,
+            api_key as identity_api_key,
+            first_identified_at,
             person_id as resolved_person_id,
             canonical_distinct_id,
             distinct_id as linked_distinct_id,
-            row_number() over (partition by distinct_id order by updated_at desc, version desc, created_at desc) as identity_rank
+            row_number() over (partition by team_id, api_key, distinct_id order by updated_at desc, version desc, created_at desc) as identity_rank
           from latest_profiles,
           unnest(distinct_ids) as identity_distinct_ids(distinct_id)
           where distinct_id is not null
@@ -37,9 +45,15 @@ models:
           event as event_type,
           distinct_id,
           distinct_id as actor_id,
-          coalesce(person_id, identity_map.resolved_person_id, distinct_id) as identity_id,
-          coalesce(person_id, identity_map.resolved_person_id) as resolved_person_id,
+          coalesce(identity_map.resolved_person_id, person_id, distinct_id) as identity_id,
+          coalesce(identity_map.resolved_person_id, person_id) as resolved_person_id,
           identity_map.canonical_distinct_id,
+          coalesce(
+            try_cast(json_extract_string(extra, '$.hogflare_person_identified') as boolean),
+            try_cast(json_extract_string(properties, '$.$is_identified') as boolean),
+            coalesce(timestamp, created_at) >= identity_map.first_identified_at,
+            false
+          ) as is_identified,
           created_at,
           timestamp,
           coalesce(timestamp, created_at) as event_time,
@@ -189,13 +203,20 @@ models:
             '@([^@]+)$',
             1
           ), '') as email_domain
-        from {{ events_table }}
-        left join identity_map on distinct_id = identity_map.linked_distinct_id
+        from (
+          select * from {{ events_table }}
+          qualify uuid is null or row_number() over (
+            partition by team_id, api_key, uuid order by created_at, timestamp
+          ) = 1
+        ) as event_source
+        left join identity_map on event_source.distinct_id = identity_map.linked_distinct_id
+          and event_source.team_id is not distinct from identity_map.identity_team_id
+          and event_source.api_key is not distinct from identity_map.identity_api_key
       )
       select
         *,
         coalesce(session_id, actor_id || ':' || strftime(event_time, '%Y-%m-%d')) as session_key,
-        event_type not in ('$identify', '$groupidentify', '$create_alias', '$engage', '$snapshot', '$snapshot_items') as is_capture_event,
+        event_type not in ('$identify', '$groupidentify', '$create_alias', '$engage', '$snapshot', '$snapshot_items', '$error_issue_status') as is_capture_event,
         event_type in ('$pageview', 'page_view', '$screen', 'screen') as is_pageview_event,
         event_type in ('$identify', '$engage') as is_person_mutation_event,
         event_type = '$groupidentify' as is_group_event,
@@ -397,6 +418,8 @@ models:
         description: True for session recording snapshot events.
       - name: has_person
         type: boolean
+      - name: is_identified
+        type: boolean
         description: True when Hogflare resolved a person id.
       - name: has_group
         type: boolean
@@ -441,12 +464,19 @@ models:
         description: Count of non-system, non-pageview events.
       - name: unique_users
         agg: count_distinct
-        sql: actor_id
-        description: Distinct actor ids.
+        sql: identity_id
+        filters:
+          - is_capture_event
+        description: Unique people with a product event, after merging linked anonymous and identified IDs.
       - name: known_persons
         agg: count_distinct
         sql: resolved_person_id
         description: Distinct resolved Hogflare person ids from event rows or identity links.
+      - name: identified_users
+        agg: count_distinct
+        sql: identity_id
+        filters: ["is_capture_event and is_identified"]
+        description: Unique active people identified by the server, SDK or historical identify operation.
       - name: anonymous_users
         agg: count_distinct
         sql: actor_id
@@ -513,7 +543,7 @@ models:
         description: Distinct group keys across populated group slots.
       - name: power_users
         type: cohort
-        entity: actor_id
+        entity: identity_id
         inner_metrics:
           - name: user_events
             agg: count
@@ -522,7 +552,7 @@ models:
         description: Count of actors with at least 10 events in the query scope.
       - name: multi_session_users
         type: cohort
-        entity: actor_id
+        entity: identity_id
         inner_metrics:
           - name: session_count
             agg: count_distinct

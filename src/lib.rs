@@ -1,15 +1,28 @@
+mod capture_v1;
 pub mod config;
 pub mod extractors;
 pub mod feature_flags;
+mod flag_control;
 pub mod groups;
+mod identity_import;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod importer;
+mod insights;
+mod issues;
+mod lifecycle;
 pub mod models;
 pub mod persons;
 pub mod pipeline;
 pub mod product_analytics;
 pub mod replay;
+pub mod reviewer;
+mod sourcemaps;
 pub mod ui;
+
+#[cfg(target_arch = "wasm32")]
+pub use flag_control::FlagConfigDurableObject;
+#[cfg(target_arch = "wasm32")]
+pub use insights::InsightDurableObject;
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -63,12 +76,19 @@ use tower_service::Service;
 
 #[derive(Clone)]
 pub(crate) struct AppState {
+    pub(crate) reviewer: reviewer::ReviewerAccess,
+    pub(crate) insights: insights::InsightStore,
+    pub(crate) flag_control: flag_control::FlagControl,
+    pub(crate) import_token: Option<String>,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) lifecycle: Option<Arc<lifecycle::LiveStore>>,
     pub(crate) pipeline: Arc<PipelineClient>,
     pub(crate) persons_pipeline: Option<Arc<PipelineClient>>,
     pub(crate) replay: Option<Arc<ReplayClient>>,
     pub(crate) analytics: Option<Arc<ProductAnalyticsClient>>,
     pub(crate) posthog_team_id: Option<i64>,
     pub(crate) decide_api_token: Option<String>,
+    pub(crate) ingest_project_token: Option<String>,
     pub(crate) session_recording_endpoint: Option<String>,
     pub(crate) signing_secret: Option<String>,
     pub(crate) person_store: Arc<dyn PersonStore>,
@@ -80,6 +100,8 @@ pub(crate) struct AppState {
 
 #[derive(Debug, Error)]
 enum AppError {
+    #[error(transparent)]
+    FlagControl(#[from] flag_control::FlagControlError),
     #[error(transparent)]
     Pipeline(#[from] PipelineError),
     #[error(transparent)]
@@ -95,6 +117,7 @@ enum AppError {
 impl IntoResponse for AppError {
     fn into_response(self) -> axum::response::Response {
         let (status, message) = match &self {
+            AppError::FlagControl(err) => (err.status(), err.to_string()),
             AppError::Pipeline(err) => {
                 error!(error = %err, "request failed");
                 (
@@ -138,7 +161,8 @@ impl IntoResponse for AppError {
 impl From<extractors::PayloadExtractorError> for AppError {
     fn from(error: extractors::PayloadExtractorError) -> Self {
         match error {
-            extractors::PayloadExtractorError::MissingSignature
+            extractors::PayloadExtractorError::WrongProject
+            | extractors::PayloadExtractorError::MissingSignature
             | extractors::PayloadExtractorError::InvalidSignature => {
                 AppError::Unauthorized(error.to_string())
             }
@@ -208,25 +232,32 @@ pub async fn run_with_config(config: Config) -> Result<(), RunError> {
     let listener = TcpListener::bind(config.address).await?;
     info!(address = %config.address, "listening for requests");
 
-    serve_with_state(
-        listener,
-        build_state(
-            Arc::new(pipeline),
-            persons_pipeline,
-            replay,
-            analytics,
-            config.posthog_team_id,
-            Arc::new(NoopGroupStore),
-            GroupTypeMap::new(config.posthog_group_types.clone()),
-            config.posthog_project_api_key.clone(),
-            config.session_recording_endpoint.clone(),
-            config.posthog_signing_secret.clone(),
-            config.person_debug_token.clone(),
-            Arc::new(config.feature_flags),
-            Arc::new(persons::MemoryPersonStore::new(config.posthog_team_id)),
-        ),
-    )
-    .await
+    let mut state = build_state(
+        Arc::new(pipeline),
+        persons_pipeline,
+        replay,
+        analytics,
+        config.posthog_team_id,
+        Arc::new(groups::MemoryGroupStore::new()),
+        GroupTypeMap::new(config.posthog_group_types.clone()),
+        config.posthog_project_api_key.clone(),
+        config.session_recording_endpoint.clone(),
+        config.posthog_signing_secret.clone(),
+        config.person_debug_token.clone(),
+        Arc::new(config.feature_flags),
+        Arc::new(persons::MemoryPersonStore::new(config.posthog_team_id)),
+    );
+    state.ingest_project_token = config.posthog_project_api_key.clone();
+    state.reviewer = config.reviewer;
+    state.import_token = config.import_token;
+    let flags_dir = std::env::var_os("HOGFLARE_FLAGS_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| ".wrangler/state/flags".into());
+    state.flag_control = flag_control::FlagControl::native(
+        flags_dir,
+        state.decide_api_token.as_deref().unwrap_or("local"),
+    );
+    serve_with_state(listener, state).await
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -305,7 +336,7 @@ pub async fn fetch(
         .map(ProductAnalyticsClient::new)
         .map(Arc::new);
 
-    let mut router = router(build_state(
+    let mut state = build_state(
         Arc::new(pipeline),
         persons_pipeline,
         replay,
@@ -319,8 +350,17 @@ pub async fn fetch(
         config.person_debug_token.clone(),
         feature_flags,
         person_store,
-    ));
-
+    );
+    state.ingest_project_token = config.posthog_project_api_key.clone();
+    state.reviewer = config.reviewer;
+    state.import_token = config.import_token;
+    state.insights = insights::InsightStore::from_env(&env);
+    state.lifecycle = lifecycle::LiveStore::from_env(&env).map(Arc::new);
+    state.flag_control = flag_control::FlagControl::worker(
+        &env,
+        state.decide_api_token.as_deref().unwrap_or("default"),
+    );
+    let mut router = router(state);
     Ok(router.call(req).await?)
 }
 
@@ -524,7 +564,7 @@ pub async fn serve_with_person_pipeline_and_replay(
     person_debug_token: Option<String>,
     feature_flags: Arc<FeatureFlagStore>,
 ) -> Result<(), RunError> {
-    let state = build_state(
+    let mut state = build_state(
         pipeline,
         persons_pipeline,
         replay,
@@ -539,12 +579,21 @@ pub async fn serve_with_person_pipeline_and_replay(
         feature_flags,
         Arc::new(persons::MemoryPersonStore::new(posthog_team_id)),
     );
+    if listener
+        .local_addr()
+        .is_ok_and(|addr| addr.ip().is_loopback())
+    {
+        state.reviewer = reviewer::ReviewerAccess::Local { project: None };
+    }
     serve_with_state(listener, state).await
 }
 
 fn router(state: AppState) -> Router {
-    let router = Router::new()
-        .route("/", get(app_ui))
+    let sdk = Router::new()
+        .route("/i/v1/analytics/events", post(capture_v1::capture))
+        .route("/i/v1/analytics/events/", post(capture_v1::capture))
+        .route("/i/v1/ai/events", post(capture_v1::capture))
+        .route("/i/v1/ai/events/", post(capture_v1::capture))
         .route("/capture", post(capture))
         .route("/e", post(browser_capture))
         .route("/e/", post(browser_capture))
@@ -571,23 +620,74 @@ fn router(state: AppState) -> Router {
         )
         .route("/s", post(session_recording))
         .route("/s/", post(session_recording))
+        .route("/static/posthog-recorder.js", get(capture_v1::recorder))
+        .route(
+            "/static/:version/posthog-recorder.js",
+            get(capture_v1::recorder),
+        )
+        .layer(axum::middleware::from_fn(capture_v1::sdk_cors));
+    let review = Router::new()
+        .merge(insights::routes())
+        .merge(flag_control::routes())
+        .merge(issues::routes())
+        .merge(sourcemaps::routes())
+        .merge(lifecycle::routes())
+        .route("/", get(app_ui))
+        .route(
+            "/static/reviewer/hog.png",
+            get(|| async {
+                (
+                    [("content-type", "image/png")],
+                    &include_bytes!("../assets/reviewer/hog.png")[..],
+                )
+            }),
+        )
+        .route(
+            "/static/reviewer.css",
+            get(|| async {
+                (
+                    [("content-type", "text/css; charset=utf-8")],
+                    include_str!("reviewer.css"),
+                )
+            }),
+        )
+        .route(
+            "/static/insights-ui.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("insights_ui.js"),
+                )
+            }),
+        )
         .route("/analytics", get(app_ui))
         .route("/analytics/", get(app_ui))
         .route("/analytics/api/charts", get(product_analytics))
-        .route(
-            "/errors/api/issues/:fingerprint/status",
-            patch(update_error_issue_status).post(update_error_issue_status),
-        )
+        .route("/analytics/api/readiness", get(reviewer::readiness))
         .route("/replay", get(app_ui))
         .route("/replay/", get(app_ui))
         .route("/replay/api/sessions", get(replay_sessions))
         .route("/replay/api/events", get(replay_events))
+        .route("/replay/api/event-catalog", get(replay_event_catalog))
         .route("/replay/api/funnels", get(replay_funnels))
         .route("/replay/api/friction", get(replay_friction))
         .route("/replay/api/person", get(replay_person))
         .route(
             "/replay/api/sessions/:session_id",
             get(replay_session_events),
+        )
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.reviewer.clone(),
+            reviewer::authorize,
+        ));
+    let router = Router::new()
+        .merge(sdk)
+        .merge(review)
+        .route("/internal/import/identity", post(identity_import::apply))
+        .route("/static/replay/:asset", get(ui::replay_asset))
+        .route(
+            "/errors/api/issues/:fingerprint/status",
+            patch(update_error_issue_status).post(update_error_issue_status),
         )
         .route("/__debug/person/:id", get(debug_person))
         .route("/healthz", get(health))
@@ -619,6 +719,13 @@ fn build_state(
     person_store: Arc<dyn PersonStore>,
 ) -> AppState {
     AppState {
+        reviewer: reviewer::ReviewerAccess::Disabled,
+        ingest_project_token: None,
+        insights: insights::InsightStore::default(),
+        flag_control: flag_control::FlagControl::default(),
+        import_token: None,
+        #[cfg(target_arch = "wasm32")]
+        lifecycle: None,
         pipeline,
         persons_pipeline,
         replay,
@@ -668,6 +775,12 @@ async fn capture(
     let mut person_records = Vec::new();
 
     for item in payload.items {
+        if profile_processing_disabled(item.properties.as_ref()) {
+            let event =
+                event_without_profile_updates(&state, PipelineEvent::from_capture(item)).await?;
+            events.push(event.with_sent_at(sent_at).with_enrichment(enrichment));
+            continue;
+        }
         if item.event == "$groupidentify" {
             let group_req = group_identify_from_capture(item)?;
             let snapshot = state
@@ -778,6 +891,12 @@ struct BrowserCaptureRequest {
 }
 
 impl ApplyApiKey for BrowserCaptureRequest {
+    fn project_key(&self) -> Option<&str> {
+        self.token
+            .as_deref()
+            .or(self.api_key.as_deref())
+            .or_else(|| api_key_from_browser_properties(self.properties.as_ref()))
+    }
     fn ensure_api_key(&mut self, api_key: &str) {
         if self.token.is_none() && self.api_key.is_none() {
             self.api_key = Some(api_key.to_string());
@@ -797,15 +916,25 @@ async fn browser_capture(
     let mut person_records = Vec::new();
 
     for payload in payload.items {
-        let api_key = payload
-            .token
-            .clone()
-            .or(payload.api_key.clone())
-            .or_else(|| api_key_from_browser_properties(payload.properties.as_ref()));
+        let api_key = payload.project_key().map(str::to_owned);
 
         let distinct_id = browser_distinct_id(&payload)
             .ok_or_else(|| AppError::InvalidPayload("missing distinct_id".into()))?;
 
+        if profile_processing_disabled(payload.properties.as_ref()) {
+            let event = PipelineEvent::from_capture(CaptureRequest {
+                api_key,
+                distinct_id,
+                event: payload.event,
+                properties: payload.properties,
+                timestamp: payload.timestamp,
+                context: payload.context,
+                extra: payload.extra,
+            });
+            let event = event_without_profile_updates(&state, event).await?;
+            events.push(event.with_sent_at(sent_at).with_enrichment(enrichment));
+            continue;
+        }
         let event = if payload.event == "$identify" {
             let identify_req = browser_identify_request(payload, api_key, distinct_id);
             if let Some(anon) = anon_distinct_id_from_identify(&identify_req) {
@@ -962,6 +1091,12 @@ async fn identify(
     let mut person_records = Vec::new();
 
     for item in payload.items {
+        if profile_processing_disabled(item.properties.as_ref()) {
+            let event =
+                event_without_profile_updates(&state, PipelineEvent::from_identify(item)).await?;
+            events.push(event.with_sent_at(sent_at).with_enrichment(enrichment));
+            continue;
+        }
         if let Some(anon) = anon_distinct_id_from_identify(&item) {
             if anon != item.distinct_id {
                 state
@@ -1015,14 +1150,31 @@ async fn batch(
 ) -> Result<Json<PostHogResponse>, AppError> {
     let sent_at = payload.batch.sent_at.clone();
     let shared_api_key = payload.batch.api_key.clone();
-    let enrichment = enrichment.properties();
     let items = convert_batch(payload.batch, shared_api_key).map_err(AppError::InvalidPayload)?;
+    persist_batch_items(&state, enrichment.properties(), sent_at, items).await?;
+    Ok(Json(PostHogResponse::success()))
+}
+
+async fn persist_batch_items(
+    state: &AppState,
+    enrichment: &serde_json::Map<String, Value>,
+    sent_at: Option<chrono::DateTime<Utc>>,
+    items: Vec<BatchItem>,
+) -> Result<(), AppError> {
+    for item in &items {
+        state.check_ingest_key(item.event.api_key.as_deref())?;
+    }
 
     let mut events = Vec::new();
     let mut person_records = Vec::new();
 
     for item in items {
         let operation = item.kind.person_operation();
+        if item.profile_processing_disabled {
+            let event = event_without_profile_updates(state, item.event).await?;
+            events.push(event.with_sent_at(sent_at).with_enrichment(enrichment));
+            continue;
+        }
         if let Some(alias) = item.alias {
             let snapshot = state.person_store.apply_alias(alias).await?;
             let (person_id, person_created_at, person_properties) = person_fields(&snapshot);
@@ -1088,8 +1240,8 @@ async fn batch(
         }
 
         let snapshot = match item.person_update {
-            Some(update) => apply_person_update(&state, update).await?,
-            None => ensure_person_snapshot(&state, &item.event.distinct_id).await?,
+            Some(update) => apply_person_update(state, update).await?,
+            None => ensure_person_snapshot(state, &item.event.distinct_id).await?,
         };
 
         let group_slots = item
@@ -1098,7 +1250,7 @@ async fn batch(
             .map(|map| group_slots_from_map(&state.group_type_map, map))
             .unwrap_or([None, None, None, None, None]);
         let group_properties = if let Some(groups_map) = item.groups.as_ref() {
-            hydrate_group_properties(&state, groups_map).await?
+            hydrate_group_properties(state, groups_map).await?
         } else {
             None
         };
@@ -1115,9 +1267,9 @@ async fn batch(
         events.push(event);
     }
 
-    send_person_records(&state, person_records).await?;
+    send_person_records(state, person_records).await?;
     state.pipeline.send(events).await?;
-    Ok(Json(PostHogResponse::success()))
+    Ok(())
 }
 
 #[cfg_attr(target_arch = "wasm32", worker::send)]
@@ -1163,6 +1315,12 @@ async fn alias(
     let mut person_records = Vec::new();
 
     for item in payload.items {
+        if profile_processing_disabled(item.extra.get("properties")) {
+            let event =
+                event_without_profile_updates(&state, PipelineEvent::from_alias(item)).await?;
+            events.push(event.with_sent_at(sent_at).with_enrichment(enrichment));
+            continue;
+        }
         let snapshot = state
             .person_store
             .apply_alias(alias_from_request(&item))
@@ -1195,6 +1353,12 @@ async fn engage(
     let mut person_records = Vec::new();
 
     for item in payload.items {
+        if profile_processing_disabled(item.extra.get("properties")) {
+            let event =
+                event_without_profile_updates(&state, PipelineEvent::from_engage(item)).await?;
+            events.push(event.with_sent_at(sent_at).with_enrichment(enrichment));
+            continue;
+        }
         let update = update_from_engage(&item);
         let snapshot = match update {
             Some(update) => apply_person_update(&state, update).await?,
@@ -1282,6 +1446,9 @@ struct DecideRequest {
 }
 
 impl ApplyApiKey for DecideRequest {
+    fn project_key(&self) -> Option<&str> {
+        self.api_key.as_deref().or(self.token.as_deref())
+    }
     fn ensure_api_key(&mut self, api_key: &str) {
         if self.api_key.is_none() && self.token.is_none() {
             self.api_key = Some(api_key.to_string());
@@ -1396,7 +1563,8 @@ async fn array_config(
     State(state): State<AppState>,
     Path(token): Path<String>,
 ) -> Result<Json<Value>, AppError> {
-    Ok(Json(remote_config_response(&state, &token)))
+    state.check_ingest_key(Some(&token))?;
+    Ok(Json(remote_config_response(&state, &token).await?))
 }
 
 #[cfg_attr(target_arch = "wasm32", worker::send)]
@@ -1404,7 +1572,8 @@ async fn array_config_js(
     State(state): State<AppState>,
     Path(token): Path<String>,
 ) -> Result<impl IntoResponse, AppError> {
-    let config = remote_config_response(&state, &token);
+    state.check_ingest_key(Some(&token))?;
+    let config = remote_config_response(&state, &token).await?;
     let token_json =
         serde_json::to_string(&token).map_err(|err| AppError::InvalidPayload(err.to_string()))?;
     let config_json =
@@ -1420,11 +1589,12 @@ async fn array_config_js(
         .into_response())
 }
 
-fn remote_config_response(state: &AppState, token: &str) -> Value {
-    json!({
+async fn remote_config_response(state: &AppState, token: &str) -> Result<Value, AppError> {
+    let store = state.flag_control.effective(&state.feature_flags).await?;
+    Ok(json!({
         "token": token,
         "supportedCompression": ["gzip", "gzip-js"],
-        "hasFeatureFlags": !state.feature_flags.is_empty(),
+        "hasFeatureFlags": !store.is_empty(),
         "analytics": { "endpoint": "/e/" },
         "captureDeadClicks": false,
         "capturePerformance": false,
@@ -1443,7 +1613,7 @@ fn remote_config_response(state: &AppState, token: &str) -> Value {
         "surveys": false,
         "productTours": false,
         "defaultIdentifiedOnly": true
-    })
+    }))
 }
 
 #[cfg_attr(target_arch = "wasm32", worker::send)]
@@ -1495,11 +1665,14 @@ async fn session_recording(
     let sent_at = payload.sent_at.clone();
     let items = expand_session_recording_values(payload.items)?;
     let mut events = Vec::new();
-    let mut person_records = Vec::new();
 
     for item in items {
         let normalized = normalize_session_recording(item)?;
-        let snapshot = ensure_person_snapshot(&state, &normalized.distinct_id).await?;
+        state.check_ingest_key(normalized.api_key.as_deref())?;
+        let snapshot = state
+            .person_store
+            .get_snapshot(&normalized.distinct_id)
+            .await?;
         let (person_id, person_created_at, person_properties) = person_fields(&snapshot);
 
         let event = PipelineEvent::from_session_recording(
@@ -1515,11 +1688,9 @@ async fn session_recording(
         .with_groups([None, None, None, None, None], None)
         .with_sent_at(sent_at.clone())
         .with_enrichment(enrichment.properties());
-        push_person_record(&mut person_records, &snapshot, "session_recording", &event);
         events.push(event);
     }
 
-    send_person_records(&state, person_records).await?;
     state.pipeline.send(events).await?;
 
     if query.beacon.as_deref() == Some("1") {
@@ -1851,54 +2022,29 @@ async fn update_error_issue_status(
         ));
     }
 
-    let fingerprint = fingerprint.trim();
-    if fingerprint.is_empty() {
-        return Err(AppError::InvalidPayload(
-            "missing error issue fingerprint".to_string(),
-        ));
-    }
+    issues::write_status(
+        &state,
+        &fingerprint,
+        &payload.api_key,
+        payload.status,
+        payload.actor,
+        payload.reason,
+    )
+    .await
+}
 
-    let status = payload.status.trim().to_ascii_lowercase();
-    if !matches!(status.as_str(), "active" | "resolved" | "ignored") {
-        return Err(AppError::InvalidPayload(format!(
-            "unsupported error issue status {status}"
-        )));
+#[cfg_attr(target_arch = "wasm32", worker::send)]
+async fn replay_event_catalog(
+    State(state): State<AppState>,
+    axum::extract::Query(query): axum::extract::Query<replay::ReplayCatalogQuery>,
+) -> impl IntoResponse {
+    let Some(client) = state.replay.as_ref() else {
+        return replay_error_response(ReplayError::NotConfigured);
+    };
+    match client.event_catalog(query).await {
+        Ok(response) => Json(response).into_response(),
+        Err(err) => replay_error_response(err),
     }
-
-    let api_key = payload.api_key.trim();
-    if api_key.is_empty() {
-        return Err(AppError::InvalidPayload(
-            "missing error issue project api_key".to_string(),
-        ));
-    }
-
-    let mut properties = serde_json::Map::new();
-    properties.insert(
-        "fingerprint".to_string(),
-        Value::String(fingerprint.to_string()),
-    );
-    properties.insert("status".to_string(), Value::String(status));
-    if let Some(actor) = payload.actor.filter(|value| !value.trim().is_empty()) {
-        properties.insert("actor".to_string(), Value::String(actor));
-    }
-    if let Some(reason) = payload.reason.filter(|value| !value.trim().is_empty()) {
-        properties.insert("reason".to_string(), Value::String(reason));
-    }
-
-    let event = PipelineEvent::from_capture(CaptureRequest {
-        api_key: Some(api_key.to_string()),
-        event: "$error_issue_status".to_string(),
-        distinct_id: format!("hogflare:error_issue:{fingerprint}"),
-        properties: Some(Value::Object(properties)),
-        timestamp: Some(Utc::now()),
-        context: None,
-        extra: HashMap::new(),
-    })
-    .as_hogflare_internal()
-    .with_team_id(state.posthog_team_id);
-
-    state.pipeline.send(vec![event]).await?;
-    Ok(Json(PostHogResponse::success()))
 }
 
 #[cfg_attr(target_arch = "wasm32", worker::send)]
@@ -1981,6 +2127,8 @@ fn replay_error_response(err: ReplayError) -> axum::response::Response {
     let status = match &err {
         ReplayError::NotConfigured => StatusCode::SERVICE_UNAVAILABLE,
         ReplayError::SessionNotFound(_) => StatusCode::NOT_FOUND,
+        ReplayError::ProjectRequired => StatusCode::BAD_REQUEST,
+        ReplayError::QueryTooLarge(_) => StatusCode::UNPROCESSABLE_ENTITY,
         ReplayError::UnexpectedResponse { .. }
         | ReplayError::Transport(_)
         | ReplayError::InvalidResponse(_)
@@ -2017,8 +2165,6 @@ fn product_analytics_error_response(err: ProductAnalyticsError) -> axum::respons
         }
         #[cfg(not(target_arch = "wasm32"))]
         ProductAnalyticsError::Process(_) => StatusCode::BAD_GATEWAY,
-        #[cfg(target_arch = "wasm32")]
-        ProductAnalyticsError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
     };
 
     if status.is_server_error() {
@@ -2133,7 +2279,19 @@ async fn evaluate_feature_flags(
     state: &AppState,
     payload: &DecideRequest,
 ) -> Result<feature_flags::FeatureFlagEvaluation, AppError> {
-    if payload.disable_flags.unwrap_or(false) || state.feature_flags.is_empty() {
+    if payload.disable_flags.unwrap_or(false) {
+        return Ok(feature_flags::FeatureFlagEvaluation::empty());
+    }
+    let store = state.flag_control.effective(&state.feature_flags).await?;
+    evaluate_with_flag_store(state, payload, &store).await
+}
+
+async fn evaluate_with_flag_store(
+    state: &AppState,
+    payload: &DecideRequest,
+    store: &FeatureFlagStore,
+) -> Result<feature_flags::FeatureFlagEvaluation, AppError> {
+    if store.is_empty() {
         return Ok(feature_flags::FeatureFlagEvaluation::empty());
     }
 
@@ -2210,7 +2368,7 @@ async fn evaluate_feature_flags(
         options.evaluation_environments = Some(contexts.iter().cloned().collect());
     }
 
-    Ok(state.feature_flags.evaluate_with(&ctx, &options))
+    Ok(store.evaluate_with(&ctx, &options))
 }
 
 fn person_fields(
@@ -2260,6 +2418,34 @@ fn extract_groups(properties: &Option<Value>) -> Option<serde_json::Map<String, 
     let props = properties.as_ref()?.as_object()?;
     let groups = props.get("$groups")?.as_object()?;
     Some(groups.clone())
+}
+
+fn profile_processing_disabled(properties: Option<&Value>) -> bool {
+    properties
+        .and_then(|props| props.get("$process_person_profile"))
+        .and_then(Value::as_bool)
+        == Some(false)
+}
+
+async fn event_without_profile_updates(
+    state: &AppState,
+    mut event: PipelineEvent,
+) -> Result<PipelineEvent, AppError> {
+    // An anonymous event can refer to an already-known person, but must never create
+    // a profile or apply $set/$group_set mutations.
+    let snapshot = state.person_store.get_snapshot(&event.distinct_id).await?;
+    let (person_id, person_created_at, _) = person_fields(&snapshot);
+    event.person_properties = None;
+    if person_id.is_some() {
+        if let Some(groups) = extract_groups(&event.properties) {
+            let slots = group_slots_from_map(&state.group_type_map, &groups);
+            let properties = hydrate_group_properties(state, &groups).await?;
+            event = event.with_groups(slots, properties);
+        }
+    }
+    Ok(event
+        .with_team_id(state.posthog_team_id)
+        .with_person(person_id, person_created_at, None))
 }
 
 fn browser_distinct_id(payload: &BrowserCaptureRequest) -> Option<String> {
@@ -2507,6 +2693,7 @@ impl BatchItemKind {
 }
 
 struct BatchItem {
+    profile_processing_disabled: bool,
     #[allow(dead_code)]
     kind: BatchItemKind,
     event: PipelineEvent,
@@ -2625,6 +2812,7 @@ fn convert_batch_item(
     mut value: Value,
     shared_api_key: Option<&String>,
 ) -> Result<BatchItem, String> {
+    let profile_processing_disabled = profile_processing_disabled(value.get("properties"));
     let (event_field, type_field, has_alias_fields) = {
         let map = value
             .as_object_mut()
@@ -2658,6 +2846,7 @@ fn convert_batch_item(
                 let groups = extract_groups(&request.properties);
                 let anon_distinct_id = anon_distinct_id_from_identify(&request);
                 BatchItem {
+                    profile_processing_disabled,
                     kind: BatchItemKind::Identify,
                     event: PipelineEvent::from_identify(request),
                     person_update: update,
@@ -2680,6 +2869,7 @@ fn convert_batch_item(
             .map(|request| {
                 let group_update = Some(group_update_from_identify(&request));
                 BatchItem {
+                    profile_processing_disabled,
                     kind: BatchItemKind::GroupIdentify,
                     event: PipelineEvent::from_group_identify(request),
                     person_update: None,
@@ -2702,6 +2892,7 @@ fn convert_batch_item(
             .map(|request| {
                 let alias = alias_from_request(&request);
                 BatchItem {
+                    profile_processing_disabled,
                     kind: BatchItemKind::Alias,
                     event: PipelineEvent::from_alias(request),
                     person_update: None,
@@ -2726,6 +2917,7 @@ fn convert_batch_item(
                     .cloned();
                 let group_set = extract_group_set(request.group_set.as_ref());
                 BatchItem {
+                    profile_processing_disabled,
                     kind: BatchItemKind::Engage,
                     event: PipelineEvent::from_engage(request),
                     person_update: update,
@@ -2750,6 +2942,7 @@ fn convert_batch_item(
                 serde_json::Map::new()
             };
             BatchItem {
+                profile_processing_disabled,
                 kind: BatchItemKind::Capture,
                 event: PipelineEvent::from_capture(request),
                 person_update: update,
@@ -2763,14 +2956,14 @@ fn convert_batch_item(
         .map_err(|err| format!("invalid capture event: {err}"))
 }
 
-fn api_key_from_browser_properties(properties: Option<&Value>) -> Option<String> {
+fn api_key_from_browser_properties(properties: Option<&Value>) -> Option<&str> {
     properties.and_then(|props| {
         props
             .get("token")
             .or_else(|| props.get("api_key"))
+            .or_else(|| props.get("$token"))
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
-            .map(String::from)
     })
 }
 

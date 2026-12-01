@@ -4,7 +4,8 @@ models:
       with ranked_profiles as (
         select
           *,
-          row_number() over (partition by person_id order by updated_at desc, version desc, created_at desc) as profile_rank
+          row_number() over (partition by team_id, api_key, person_id order by updated_at desc, version desc, created_at desc) as profile_rank,
+          bool_or(operation = 'identify') over (partition by team_id, api_key, person_id) as has_identify
         from {{ persons_table }}
         where person_id is not null
       ),
@@ -19,6 +20,7 @@ models:
           canonical_distinct_id as actor_id,
           canonical_distinct_id,
           distinct_ids,
+          has_identify,
           array_length(distinct_ids) as distinct_id_count,
           created_at,
           updated_at,
@@ -121,6 +123,6 @@ models:
       - name: identified_profiles
         agg: count
         filters:
-          - email_domain is not null
-        description: Person profiles with an email-shaped property.
+          - has_identify
+        description: Profiles with an explicit identify operation in the snapshot history.
 

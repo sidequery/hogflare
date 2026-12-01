@@ -18,6 +18,8 @@ chrono = { version = "0.4", features = ["serde", "clock"] }
 base64 = "0.22"
 serde_urlencoded = "0.7"
 flate2 = "1.0"
+brotli = "8"
+ruzstd = "0.8"
 hmac = "0.12"
 sha2 = "0.10"
 sha1 = "0.10"
@@ -30,6 +32,9 @@ tower-service = "0.3.3"
 uuid = { version = "1.7", features = ["v4", "v5", "serde", "js"] }
 getrandom = { version = "0.2", features = ["js"] }
 regex = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+futures-util = "0.3"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 axum = { version = "0.7", default-features = false, features = ["json", "query", "tokio", "http1"] }

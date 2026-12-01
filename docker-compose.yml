@@ -7,3 +7,23 @@ services:
       - PYTHONUNBUFFERED=1
     ports:
       - "8088:8080"
+  query-service:
+    profiles: ["analytics"]
+    build:
+      context: .
+      dockerfile: scripts/query_service.Dockerfile
+    restart: unless-stopped
+    environment:
+      - POSTHOG_API_KEY
+      - HOGFLARE_QUERY_TOKEN
+      - HOGFLARE_ANALYTICS_ACCOUNT_ID
+      - HOGFLARE_ANALYTICS_BUCKET
+      - HOGFLARE_ANALYTICS_R2_SQL_TOKEN
+      - HOGFLARE_ANALYTICS_EVENTS_TABLE
+      - HOGFLARE_ANALYTICS_PERSONS_TABLE
+    ports:
+      - "127.0.0.1:4871:4871"
+    volumes:
+      - query-data:/data
+volumes:
+  query-data:
