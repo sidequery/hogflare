@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
 use chrono::{DateTime, Utc};
-use flate2::read::GzDecoder;
+use flate2::{
+    read::{GzDecoder, GzEncoder},
+    Compression,
+};
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -2323,6 +2326,135 @@ fn apply_session_summary_filters(
     }
 }
 
+pub(crate) async fn filter_recording_diagnostics(
+    properties: &mut Value,
+    policy: &mut crate::replay_controls::IngestPolicy<'_>,
+) -> bool {
+    if let Some(mut text) = properties.as_str().map(str::to_owned) {
+        // Old capture rows can store JSON-encoded properties.
+        let mut layers = 1;
+        while let Ok(mut decoded) = serde_json::from_str::<Value>(&text) {
+            if let Value::String(next) = decoded {
+                text = next;
+                layers += 1;
+                continue;
+            }
+            let result = filter_recording_carriers(&mut decoded, policy).await;
+            if result.changed && result.keep() {
+                for _ in 0..layers {
+                    decoded = Value::String(decoded.to_string());
+                }
+                *properties = decoded;
+            }
+            return result.keep();
+        }
+        return true;
+    }
+    filter_recording_carriers(properties, policy).await.keep()
+}
+
+#[derive(Default)]
+struct RecordingFilter {
+    recognized: bool,
+    remaining: bool,
+    changed: bool,
+}
+
+impl RecordingFilter {
+    fn keep(&self) -> bool {
+        !self.recognized || self.remaining
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.recognized |= other.recognized;
+        self.remaining |= other.remaining;
+        self.changed |= other.changed;
+    }
+}
+
+async fn filter_recording_carriers(
+    value: &mut Value,
+    policy: &mut crate::replay_controls::IngestPolicy<'_>,
+) -> RecordingFilter {
+    let mut result = filter_json_carriers(value, policy).await;
+    // Inspect every carrier before forwarding. A secondary carrier may be
+    // hidden by the reader's normal first-match lookup.
+    for &pointer in RRWEB_CHUNK_PATHS {
+        let Some(container) = value.pointer_mut(pointer).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let Some((mut decoded, _, gzip)) =
+            container
+                .get("chunk")
+                .and_then(Value::as_str)
+                .and_then(|chunk| {
+                    decode_chunk_payload(
+                        chunk,
+                        container.get("compression").and_then(Value::as_str),
+                    )
+                })
+        else {
+            continue;
+        };
+        let chunk_result = filter_json_carriers(&mut decoded, policy).await;
+        if chunk_result.changed {
+            let plain = decoded.to_string();
+            let mut compressed = Vec::new();
+            let bytes = if gzip
+                && GzEncoder::new(plain.as_bytes(), Compression::fast())
+                    .read_to_end(&mut compressed)
+                    .is_ok()
+            {
+                compressed.as_slice()
+            } else {
+                container.remove("compression");
+                plain.as_bytes()
+            };
+            container.insert(
+                "chunk".to_string(),
+                Value::String(BASE64_STANDARD.encode(bytes)),
+            );
+        }
+        result.merge(chunk_result);
+    }
+    result
+}
+
+async fn filter_json_carriers(
+    value: &mut Value,
+    policy: &mut crate::replay_controls::IngestPolicy<'_>,
+) -> RecordingFilter {
+    let mut result = RecordingFilter::default();
+    for &pointer in RRWEB_ITEM_PATHS {
+        let Some(candidate) = value.pointer_mut(pointer) else {
+            continue;
+        };
+        let snapshot_field =
+            pointer.ends_with("/$snapshot_items") || pointer.ends_with("/$snapshot_data");
+        if let Some(items) = candidate.as_array_mut() {
+            // Snapshot-specific fields are event arrays even when malformed.
+            // Generic legacy fields can contain unrelated metadata.
+            if snapshot_field || items.iter().any(is_rrweb_event) {
+                result.recognized = true;
+                result.changed |= policy.filter_items(items).await;
+                result.remaining |= !items.is_empty();
+            }
+        } else if is_rrweb_event(candidate) || (snapshot_field && candidate.is_object()) {
+            result.recognized = true;
+            let mut items = vec![candidate.take()];
+            let changed = policy.filter_items(&mut items).await;
+            result.changed |= changed;
+            result.remaining |= !items.is_empty();
+            *candidate = if items.len() == 1 {
+                items.pop().expect("the single remaining rrweb item")
+            } else {
+                Value::Array(items)
+            };
+        }
+    }
+    result
+}
+
 fn extract_rrweb_events(value: &Value) -> Option<ExtractedReplayEvents> {
     if let Value::String(raw) = value {
         return extract_rrweb_events(&serde_json::from_str(raw).ok()?);
@@ -2335,38 +2467,46 @@ fn extract_rrweb_events(value: &Value) -> Option<ExtractedReplayEvents> {
         });
     }
 
-    let chunk = value
-        .pointer("/data/chunk")
-        .or_else(|| value.pointer("/chunk"))
-        .and_then(Value::as_str)?;
-    let compression = value
-        .pointer("/data/compression")
-        .or_else(|| value.pointer("/compression"))
-        .and_then(Value::as_str);
-    let (decoded, expanded_bytes) = decode_chunk_payload(chunk, compression)?;
-    rrweb_items(&decoded).map(|events| ExtractedReplayEvents {
-        events: events.to_vec(),
-        source_shape: "base64-chunk".to_string(),
-        expanded_bytes,
+    RRWEB_CHUNK_PATHS.iter().find_map(|pointer| {
+        let container = value.pointer(pointer)?;
+        let chunk = container.get("chunk")?.as_str()?;
+        let compression = container.get("compression").and_then(Value::as_str);
+        let (decoded, expanded_bytes, _) = decode_chunk_payload(chunk, compression)?;
+        Some(ExtractedReplayEvents {
+            events: rrweb_items(&decoded)?.to_vec(),
+            source_shape: "base64-chunk".to_string(),
+            expanded_bytes,
+        })
     })
 }
 
+// The last paths also cover legacy envelopes nested inside properties.data.
+const RRWEB_CHUNK_PATHS: &[&str] = &["/data", "", "/data/data"];
+const RRWEB_ITEM_PATHS: &[&str] = &[
+    "",
+    "/$snapshot_items",
+    "/$snapshot_data",
+    "/events",
+    "/snapshots",
+    "/batch",
+    "/data",
+    "/data/$snapshot_items",
+    "/data/$snapshot_data",
+    "/data/events",
+    "/data/snapshots",
+    "/data/batch",
+    "/payload/events",
+    "/data/payload/events",
+    "/data/data",
+    "/data/data/$snapshot_items",
+    "/data/data/$snapshot_data",
+    "/data/data/events",
+    "/data/data/snapshots",
+    "/data/data/batch",
+];
+
 fn rrweb_items(value: &Value) -> Option<&[Value]> {
-    for pointer in [
-        "",
-        "/$snapshot_items",
-        "/$snapshot_data",
-        "/events",
-        "/snapshots",
-        "/batch",
-        "/data",
-        "/data/$snapshot_items",
-        "/data/$snapshot_data",
-        "/data/events",
-        "/data/snapshots",
-        "/data/batch",
-        "/payload/events",
-    ] {
+    for &pointer in RRWEB_ITEM_PATHS {
         if let Some(candidate) = value.pointer(pointer) {
             if let Value::Array(items) = candidate {
                 if !items.is_empty() && items.iter().all(is_rrweb_event) {
@@ -2380,20 +2520,20 @@ fn rrweb_items(value: &Value) -> Option<&[Value]> {
     None
 }
 
-fn is_replay_snapshot_event(event: &str) -> bool {
+pub(crate) fn is_replay_snapshot_event(event: &str) -> bool {
     matches!(event, SNAPSHOT_EVENT | SNAPSHOT_ITEMS_EVENT)
 }
 
-fn decode_chunk_payload(chunk: &str, compression: Option<&str>) -> Option<(Value, usize)> {
+fn decode_chunk_payload(chunk: &str, compression: Option<&str>) -> Option<(Value, usize, bool)> {
     let bytes = BASE64_STANDARD
         .decode(chunk)
         .ok()
         .or_else(|| Some(chunk.as_bytes().to_vec()))?;
-    let text = if compression
+    let gzip = compression
         .map(|value| value.to_ascii_lowercase().contains("gzip"))
         .unwrap_or(false)
-        || bytes.starts_with(&[0x1f, 0x8b])
-    {
+        || bytes.starts_with(&[0x1f, 0x8b]);
+    let text = if gzip {
         let mut decoder = GzDecoder::new(bytes.as_slice()).take(MAX_WAREHOUSE_BYTES as u64 + 1);
         let mut decoded = String::new();
         decoder.read_to_string(&mut decoded).ok()?;
@@ -2405,7 +2545,7 @@ fn decode_chunk_payload(chunk: &str, compression: Option<&str>) -> Option<(Value
         String::from_utf8(bytes).ok()?
     };
 
-    Some((serde_json::from_str(&text).ok()?, text.len()))
+    Some((serde_json::from_str(&text).ok()?, text.len(), gzip))
 }
 
 fn is_rrweb_event(value: &Value) -> bool {
@@ -2516,6 +2656,30 @@ fn activity_for_event(index: usize, event: &Value, start: i64) -> Option<ReplayA
             "Page context".to_string(),
             url.clone().or_else(|| string_pointer(event, "/data/href")),
         ),
+        5 if event.pointer("/data/tag").and_then(Value::as_str)
+            == Some("hogflare/console-error") =>
+        {
+            (
+                "console_error",
+                "Console error".into(),
+                string_pointer(event, "/data/payload/message"),
+            )
+        }
+        5 if event.pointer("/data/tag").and_then(Value::as_str)
+            == Some("hogflare/network-error") =>
+        {
+            let request = event.pointer("/data/payload")?;
+            let method = request["method"].as_str()?;
+            let path = request["path"].as_str()?;
+            let status = match request["status"].as_u64()? {
+                0 => "Network failure".to_owned(),
+                code => format!("HTTP {code}"),
+            };
+            let detail = request["duration_ms"]
+                .as_u64()
+                .map_or_else(|| status.clone(), |ms| format!("{status} · {ms} ms"));
+            ("failed_request", format!("{method} {path}"), Some(detail))
+        }
         5 => (
             "custom",
             string_pointer(event, "/data/tag").unwrap_or_else(|| "Custom marker".to_string()),
@@ -3228,6 +3392,25 @@ mod tests {
             .timeline
             .iter()
             .any(|item| item.detail.contains("raw_object")));
+    }
+
+    #[tokio::test]
+    async fn strips_legacy_diagnostics_without_losing_session_lookup_metadata() {
+        let chunk = BASE64_STANDARD.encode(br#"[{"type":4,"timestamp":1,"data":{}},{"type":6,"timestamp":2,"data":{"plugin":"rrweb/console@1","payload":{"level":"error","payload":["secret"]}}}]"#);
+        let mut properties = json!({
+            "data":{"chunk":chunk, "sessionId":"legacy", "metadata":{"distinct_id":"buyer"}}
+        });
+        let mut policy = crate::replay_controls::IngestPolicy::new(
+            &crate::flag_control::FlagControl::Deployment,
+        );
+        assert!(policy.keep("$snapshot", Some(&mut properties)).await);
+        assert_eq!(properties["data"]["sessionId"], "legacy");
+        assert_eq!(properties["data"]["metadata"]["distinct_id"], "buyer");
+        assert_eq!(
+            extract_rrweb_events(&properties).unwrap().events,
+            vec![json!({"type":4,"timestamp":1,"data":{}})]
+        );
+        assert!(properties.get("$snapshot_items").is_none());
     }
 
     #[test]

@@ -12,6 +12,18 @@ Hogflare stores replay uploads in the same events table as product events, then 
 - Modern `$snapshot` payloads are normalized to `$snapshot_items` rows before they are sent through Cloudflare Pipelines into R2.
 - Legacy raw chunk payloads are still accepted as `$snapshot` rows.
 
+### Capture settings
+
+Open **Replay → Capture settings** to enable console errors, failed network requests, or a recording rule. Both diagnostics are off by default. The reviewer credential is required to change settings. On Workers, settings use the project's existing `FLAG_CONFIG` Durable Object binding. Native deployments persist settings in the project's directory under `HOGFLARE_FLAGS_DIR`.
+
+Before this upgrade, console capture was enabled by default. Enable **Console errors** in Capture settings to resume collecting error-level console messages. This setting applies to new uploads.
+
+A rule starts uploading a session after the PostHog web SDK has seen both a matching URL path and an enabled flag. For example, enter `/checkout`, flag `new-checkout` and 25% to sample a quarter of eligible sessions. The URL matches that path and its descendants on any host. PostHog buffers earlier activity while waiting for the triggers. Sampling applies per session. Remove the rule to return to unrestricted recording. SDK opt-outs and client sampling overrides still apply.
+
+The inspector lists console errors and failed fetch/XHR requests alongside product events. Click one to seek the recording and share its playhead. Each request shows its method, path, HTTP status (or network failure) and duration when available. The hosted recorder discards successes and strips headers, bodies, URL queries and fragments before upload. Every capture endpoint applies the same diagnostic filters to modern envelopes and decodable legacy chunks. Opaque legacy formats retain their original bytes. Console messages contain up to 512 characters and may include application-provided text.
+
+If replay settings are temporarily unavailable, the SDK configuration disables recording until the server can read the project rule again. Ordinary capture events and DOM recording uploads continue, with recognized console and network diagnostics dropped during the outage.
+
 ## Replay API Config
 
 Replay APIs require:

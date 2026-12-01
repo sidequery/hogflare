@@ -409,6 +409,60 @@ impl FlagControl {
         if restored_from.is_none() {
             validate_draft(&configuration)?;
         }
+        self.append_configuration(
+            expected,
+            configuration,
+            restored_from,
+            initial.configuration(),
+        )
+        .await
+    }
+
+    fn replay_store(&self) -> Self {
+        match self {
+            Self::Deployment => Self::Deployment,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Native(path) => Self::Native(path.join("replay")),
+            #[cfg(target_arch = "wasm32")]
+            Self::Worker(ns, project) => Self::Worker(ns.clone(), format!("replay\0{project}")),
+        }
+    }
+
+    pub(crate) async fn replay_config(
+        &self,
+    ) -> Result<(u32, crate::replay_controls::Settings), FlagControlError> {
+        let current: Option<Revision> = self
+            .replay_store()
+            .run(Operation::Read { revision: None })
+            .await?;
+        match current {
+            Some(revision) => Ok((
+                revision.revision,
+                serde_json::from_value(revision.configuration).map_err(storage_error)?,
+            )),
+            None => Ok((0, Default::default())),
+        }
+    }
+
+    pub(crate) async fn save_replay_config(
+        &self,
+        expected: u32,
+        settings: &crate::replay_controls::Settings,
+    ) -> Result<u32, FlagControlError> {
+        Ok(self
+            .replay_store()
+            .append_configuration(expected, json!(settings), None, &Value::Null)
+            .await?
+            .revision)
+    }
+
+    async fn append_configuration(
+        &self,
+        expected: u32,
+        configuration: Value,
+        restored_from: Option<u32>,
+        baseline: &Value,
+    ) -> Result<Revision, FlagControlError> {
         let number = expected.checked_add(1).ok_or(FlagControlError::Conflict)?;
         let record = Record {
             revision: Revision {
@@ -417,7 +471,7 @@ impl FlagControl {
                 published_at: Some(Utc::now()),
                 restored_from,
             },
-            baseline: (expected == 0).then(|| initial.configuration().clone()),
+            baseline: (expected == 0).then(|| baseline.clone()),
         };
         self.run(Operation::Append { expected, record }).await
     }

@@ -31,7 +31,11 @@ pub(crate) async fn recorder() -> impl IntoResponse {
             header::CONTENT_TYPE,
             "application/javascript; charset=utf-8",
         )],
-        include_str!("../assets/vendor/posthog-recorder-1.373.4.js"),
+        concat!(
+            include_str!("../assets/vendor/posthog-recorder-1.373.4.js"),
+            "\n",
+            include_str!("replay_plugins.js")
+        ),
     )
 }
 
