@@ -950,6 +950,7 @@ mod tests {
             insights: Default::default(),
             alerts: Default::default(),
             flag_control: Default::default(),
+            local_flag_access: None,
             import_token: None,
             pipeline: Arc::new(pipeline),
             persons_pipeline: None,

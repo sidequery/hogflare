@@ -5,6 +5,8 @@ use serde_json::{Map, Value};
 use sha1::{Digest, Sha1};
 use uuid::Uuid;
 
+mod local_definitions;
+
 #[derive(Debug, Clone, Default)]
 pub struct FeatureFlagEvaluationOptions {
     pub flag_keys: Option<HashSet<String>>,
@@ -235,7 +237,7 @@ pub struct FeatureFlagCondition {
 
 // PostHog uses an absent condition target to inherit the flag setting, an
 // explicit null to target a person, and an integer to target a group type.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 enum Target {
     #[default]
     Inherit,
@@ -563,7 +565,7 @@ fn evaluate_condition(
 
     let salt = flag.salt.as_deref().unwrap_or("");
     let bucket = bucket_for(&flag.key, hash_id, salt);
-    let allowed = rollout >= 100.0 || bucket < rollout;
+    let allowed = rollout > 0.0 && bucket <= rollout / 100.0;
 
     if !allowed {
         return build_evaluation(
@@ -640,8 +642,8 @@ fn pick_variant(variants: &[FeatureFlagVariant], key: &str, hash_id: &str) -> Op
     let bucket = bucket_for(key, hash_id, "variant");
     let mut cumulative = 0.0;
     for variant in variants {
-        cumulative += variant.rollout_percentage.max(0.0);
-        if bucket < cumulative.min(100.0) {
+        cumulative += variant.rollout_percentage.max(0.0) / 100.0;
+        if bucket < cumulative.min(1.0) {
             return Some(variant.key.clone());
         }
     }
@@ -660,7 +662,7 @@ fn bucket_for(key: &str, hash_id: &str, salt: &str) -> f64 {
     let mut bytes = [0u8; 8];
     bytes.copy_from_slice(&digest[..8]);
     let value = u64::from_be_bytes(bytes) >> 4;
-    (value as f64 / LONG_SCALE as f64) * 100.0
+    value as f64 / LONG_SCALE as f64
 }
 
 fn default_true() -> bool {
@@ -1073,10 +1075,10 @@ mod tests {
     #[test]
     fn posthog_hashing_matches_sdk_formula() {
         let bucket = bucket_for("rollout", "user-1", "");
-        assert!((bucket - 90.21559633337509).abs() < f64::EPSILON);
+        assert!((bucket - 0.9021559633337509).abs() < f64::EPSILON);
 
         let variant_bucket = bucket_for("multi", "user-1", "variant");
-        assert!((variant_bucket - 33.73287381849952).abs() < f64::EPSILON);
+        assert!((variant_bucket - 0.3373287381849952).abs() < f64::EPSILON);
     }
 
     #[test]

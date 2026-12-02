@@ -30,6 +30,7 @@ pub struct Config {
     pub posthog_signing_secret: Option<String>,
     pub person_debug_token: Option<String>,
     pub feature_flags: FeatureFlagStore,
+    pub(crate) local_flag_access: Option<crate::local_flags::LocalFlagAccess>,
 }
 
 #[derive(Debug, Error)]
@@ -144,6 +145,10 @@ impl Config {
             false,
         )?;
         let import_token = worker_secret_or_var_any(env, &["HOGFLARE_IMPORT_TOKEN"]);
+        let local_flag_access = crate::local_flags::LocalFlagAccess::configure(
+            posthog_project_api_key.as_deref(),
+            worker_secret_or_var_any(env, &["HOGFLARE_LOCAL_FLAG_SECRET"]),
+        )?;
         let session_recording_endpoint = env
             .var("POSTHOG_SESSION_RECORDING_ENDPOINT")
             .ok()
@@ -194,6 +199,7 @@ impl Config {
             posthog_signing_secret,
             person_debug_token,
             feature_flags,
+            local_flag_access,
         })
     }
 
@@ -296,6 +302,10 @@ impl Config {
             local_review,
         )?;
         let import_token = env::var("HOGFLARE_IMPORT_TOKEN").ok();
+        let local_flag_access = crate::local_flags::LocalFlagAccess::configure(
+            posthog_project_api_key.as_deref(),
+            env::var("HOGFLARE_LOCAL_FLAG_SECRET").ok(),
+        )?;
         let session_recording_endpoint = env::var("POSTHOG_SESSION_RECORDING_ENDPOINT").ok();
         let replay = replay_config_from_env()?;
         let analytics = analytics_config_from_env()?;
@@ -330,6 +340,7 @@ impl Config {
             posthog_signing_secret,
             person_debug_token,
             feature_flags,
+            local_flag_access,
         })
     }
 }

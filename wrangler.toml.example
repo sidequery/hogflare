@@ -16,6 +16,7 @@ CLOUDFLARE_PIPELINE_TIMEOUT_SECS = "10"
 # HOGFLARE_ALERT_PUBLIC_URL = "https://hogflare.example.com"
 # HOGFLARE_ALERT_SOURCE_MAX_AGE_MINUTES = "60"
 # HOGFLARE_ALERT_SETTLE_MINUTES = "10"
+# Store HOGFLARE_LOCAL_FLAG_SECRET as a Worker secret if server SDKs evaluate flags locally.
 # Optional replay UI Iceberg query config. Store HOGFLARE_REPLAY_R2_SQL_TOKEN as a secret.
 # HOGFLARE_REPLAY_ACCOUNT_ID = "<cloudflare-account-id>"
 # HOGFLARE_REPLAY_BUCKET = "<r2-bucket-name>"

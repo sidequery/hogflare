@@ -117,6 +117,7 @@ To enable [saved insight alerts](saved-insights.md#insight-alerts), include the 
 | `POSTHOG_SIGNING_SECRET` | No | Enables HMAC request signature checks. |
 | `PERSON_DEBUG_TOKEN` | No | Enables authenticated administrative endpoints: `/__debug/person/:id` and error issue status updates. |
 | `HOGFLARE_FEATURE_FLAGS` | No | JSON flag config used by `/decide` and `/flags`. |
+| `HOGFLARE_LOCAL_FLAG_SECRET` | For server SDK local evaluation | Separate random credential for the authenticated flag definitions endpoints. See [server SDK local evaluation](feature-flags.md#server-sdk-local-evaluation). |
 | `HOGFLARE_QUERY_URL` | For Worker analytics and issues | HTTPS origin of the native query service. |
 | `HOGFLARE_QUERY_TOKEN` | For the query tier | Shared service credential. Configure at both ends. |
 | `HOGFLARE_REVIEWER_PASSWORD` | For reviewer access | Browser Basic credential for the single project's reviewer. |
@@ -134,6 +135,7 @@ bunx wrangler secret put CLOUDFLARE_PERSONS_PIPELINE_AUTH_TOKEN
 bunx wrangler secret put POSTHOG_SIGNING_SECRET
 bunx wrangler secret put PERSON_DEBUG_TOKEN
 bunx wrangler secret put HOGFLARE_FEATURE_FLAGS
+bunx wrangler secret put HOGFLARE_LOCAL_FLAG_SECRET
 bunx wrangler secret put HOGFLARE_REPLAY_R2_SQL_TOKEN
 bunx wrangler secret put HOGFLARE_QUERY_TOKEN
 bunx wrangler secret put HOGFLARE_REVIEWER_PASSWORD
