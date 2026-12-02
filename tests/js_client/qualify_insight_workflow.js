@@ -103,7 +103,10 @@ async function qualify() {
     const funnel = await qualifySavedAnalysis(page, host, "Qualification funnel", "funnel", {
       steps:[{event:eventName},{event:"$pageview"}], window_hours:24, granularity:"day",
     });
-    return { saved_insight: insightId, dashboard: dashboardId, ordered_tiles: 3, contributor: "matched", replay_anchor_ms: expectedAnchor, funnel };
+    const retention = await qualifySavedAnalysis(page, host, "Qualification retention", "retention", {
+      start_event:eventName, return_event:"$pageview", period:"week", horizon:4,
+    });
+    return { saved_insight: insightId, dashboard: dashboardId, ordered_tiles: 3, contributor: "matched", replay_anchor_ms: expectedAnchor, funnel, retention };
   } finally {
     await browser.close();
   }

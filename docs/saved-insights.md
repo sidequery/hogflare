@@ -6,6 +6,8 @@ The Worker stores insights in the `INSIGHTS` Durable Object binding, with one ob
 
 Choose **Funnels** from the insight type selector in Product analytics to analyze ordered events across sessions. Save the analysis to reuse it as a dashboard tile or enable its scoped results endpoint. A funnel definition uses `query.kind = "funnel"` and `query.definition` contains its JSON-encoded steps and settings. The callable response includes the aggregate under `result`, the effective date range under `period`, and its warehouse freshness. Contributor details require reviewer access.
 
+Choose **Retention** in Product analytics to compare first-observed start cohorts and subsequent returns. Saved retention analyses support dashboard tiles and scoped result tokens. [Retention definitions and maturity](product-retention.md).
+
 ## Dashboards
 
 Open **Dashboards** in the reviewer sidebar. Choose **New dashboard**, give it a name and add saved insights in the order you want them to appear. **Edit dashboard** lets you rename the dashboard, move tiles, or remove them. Each dashboard belongs to the current project and holds up to 32 distinct insights.
