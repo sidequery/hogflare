@@ -25,6 +25,7 @@ import duckdb
 
 from benchmark import add_workload, run_benchmark
 from benchmark_mixed import run_mixed
+from admin_auth import admin_headers
 from verify_deployment import Client, verify
 from verify_issue_investigation import verify_issue_investigation
 
@@ -166,7 +167,7 @@ def local(args):
         safe_env = {
             key: value
             for key, value in os.environ.items()
-            if not key.startswith(("CLOUDFLARE_", "HOGFLARE_", "POSTHOG_", "PERSON_DEBUG_"))
+            if not key.startswith(("CLOUDFLARE_", "CF_ACCESS_", "HOGFLARE_", "POSTHOG_", "PERSON_DEBUG_"))
         }
         common = {
             **safe_env,
@@ -219,7 +220,7 @@ def local(args):
         }
         app = stack.enter_context(process(args.binary, app_env, directory))
         wait_listener(app, app_port)
-        client = Client(f"http://127.0.0.1:{app_port}", project, password)
+        client = Client(f"http://127.0.0.1:{app_port}", project, admin_headers(app_env))
         if args.mixed_only:
             return {"mixed": run_mixed(client, args, queue_log)}
         result = {"canary": verify(client, args.timeout, args.poll)}

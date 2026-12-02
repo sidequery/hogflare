@@ -1,7 +1,6 @@
 """Send a first event with the pinned official SDK, then qualify chart and replay reads."""
 
 import argparse
-import base64
 import json
 import os
 import subprocess
@@ -13,6 +12,8 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from admin_auth import admin_headers
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -50,16 +51,11 @@ class Client:
             raise ValueError("Use HTTPS for a remote deployment")
         return base.rstrip("/")
 
-    def __init__(self, base, project, password, *, admin_origin=None, access_headers=None):
+    def __init__(self, base, project, credentials, *, admin_origin=None):
         self.base = self.origin(base)
         self.admin_origin = self.origin(admin_origin) if admin_origin else self.base
-        self.access_headers = access_headers or {}
+        self.admin_headers = credentials
         self.project = project
-        self.auth = (
-            ("Basic " + base64.b64encode(f"reviewer:{password}".encode()).decode())
-            if password
-            else None
-        )
         self.opener = build_opener(NoRedirect())
 
     def request(self, path, *, payload=None, query=None, reviewer=False, timeout=30):
@@ -69,10 +65,8 @@ class Client:
         headers = {"Accept": "application/json"}
         if body is not None:
             headers["Content-Type"] = "application/json"
-        if reviewer and self.auth:
-            headers["Authorization"] = self.auth
         if reviewer:
-            headers.update(self.access_headers)
+            headers.update(self.admin_headers)
         start = time.perf_counter()
         try:
             with self.opener.open(
@@ -80,6 +74,7 @@ class Client:
             ) as response:
                 raw = response.read()
         except HTTPError as err:
+            err.close()
             raise RequestFailure(path, err.code) from err
         latency_ms = (time.perf_counter() - start) * 1000
         return (json.loads(raw) if raw else None), latency_ms, len(body or b"")
@@ -112,21 +107,11 @@ def connect(args):
     key = os.environ.get("HOGFLARE_PROJECT_KEY")
     if not key:
         raise ValueError("Set HOGFLARE_PROJECT_KEY to the target project capture key")
-    access_id = os.environ.get("CF_ACCESS_CLIENT_ID")
-    access_secret = os.environ.get("CF_ACCESS_CLIENT_SECRET")
-    if bool(access_id) != bool(access_secret):
-        raise ValueError("Configure both CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET")
-    headers = (
-        {"CF-Access-Client-Id": access_id, "CF-Access-Client-Secret": access_secret}
-        if access_id
-        else {}
-    )
     return Client(
         args.base_url,
         key,
-        os.environ.get("HOGFLARE_REVIEWER_PASSWORD"),
+        admin_headers(),
         admin_origin=args.admin_origin,
-        access_headers=headers,
     )
 
 

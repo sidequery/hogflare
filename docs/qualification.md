@@ -2,10 +2,10 @@
 
 ## First event
 
-Set `HOGFLARE_PROJECT_KEY` to the configured public SDK project key and `HOGFLARE_REVIEWER_PASSWORD` to the operator's reviewer credential. Run from the repository with Bun, the locked `tests/js_client` dependencies and Python 3.11+ available.
+Set `HOGFLARE_PROJECT_KEY` to the public SDK project key. For the admin hostname, set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` for an admitted service token. Legacy Basic-auth deployments can set `HOGFLARE_REVIEWER_PASSWORD`. Run from the repository with Bun, the locked `tests/js_client` dependencies and Python 3.11+ available.
 
 ```sh
-uv run --no-project scripts/verify_deployment.py --base-url https://hogflare.example.com
+uv run --no-project scripts/verify_deployment.py --base-url https://capture.example.com --admin-origin https://admin.example.com
 ```
 
 The canary writes one synthetic event from the pinned official Node SDK, then looks up that exact run in the event feed and expects one event in the same summary endpoint used by the dashboard. It also submits one synthetic rrweb chunk to `/s/` and requires the corresponding session ID, chunk count, and decoded full snapshot in the reviewer API. The event occurs exactly one second into the two-second recording. The event link and its timeline entry must both resolve to that position. It prints a JSON record and exits nonzero at the failing stage. The run uses a new UUID for each actor and session. Synthetic rows remain in the target project's warehouse and follow its retention settings. Use a dedicated project for routine qualification. A first successful response from the capture endpoint alone does not complete the check.

@@ -46,12 +46,11 @@ class Qualification(unittest.TestCase):
             client = Client(
                 capture,
                 "fixture",
-                None,
-                admin_origin=admin,
-                access_headers={
+                {
                     "CF-Access-Client-Id": "test-id",
                     "CF-Access-Client-Secret": "test-secret",
                 },
+                admin_origin=admin,
             )
             client.request("/healthz")
             client.request("/private", reviewer=True)
