@@ -33,6 +33,37 @@ For a cost estimate, run each workload alone in an otherwise idle project and re
 
 `null` means an unobserved billing input. Request-body bytes are an input to ingestion, not an estimate of stored bytes. Apply the operator's current plan and region rates to measured billing units; the harness does not assume prices.
 
+## Mixed ingestion, dashboards and alerts
+
+Use a dedicated project. Each run persists one saved insight, one seed event and synthetic capture and recording rows. Each writer alternates ordinary batches and rrweb chunks for its own session. All writers share one actor to exercise concurrent identity updates. Two readers start with the writers. One opens the summary and trend queries for a dashboard tile in parallel. The other previews a saved insight alert against a closed hour using the real freshness and scalar queries. Each reader performs the same number of isolated observations before the mixed run. Alert previews do not create a rule or send a webhook.
+
+```sh
+uv run --no-project scripts/benchmark_mixed.py run \
+  --base-url https://capture.example.com --admin-origin https://admin.example.com \
+  --writers 4 --requests 80 --items 10 --replay-items 16 --reads 24 > mixed.json
+```
+
+Set `HOGFLARE_PROJECT_KEY` to the capture key. For a service-authenticated Cloudflare Access deployment, set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` to the publisher service token permitted by the admin application. Admin credentials are sent only on reviewer requests to the specified admin origin. The client rejects redirects. On a single-origin deployment, omit `--admin-origin`.
+
+The result includes achieved ingest throughput, payload bytes, per-request p50 and p95, dashboard and alert latency, and the number of observations that overlapped ingestion. Exact-count probes measure time from the final ordinary acknowledgment until the full chart count appears and from each session’s final chunk acknowledgment until its entire recording can be decoded. These are upper bounds that include read and polling time. Read timings include transport and execution. The isolated and mixed phases can differ in cache warmth and data volume.
+
+Enable `HOGFLARE_QUERY_QUEUE_TIMINGS=1` on the native query service to emit one JSON line per acquired interpreter lock. Collect raw stderr from every replica during the run with synchronized clocks. The report aggregates lock wait from the mixed start through final visibility and completion of the readers. A dedicated project and query service isolate its queue measurements from unrelated work.
+
+The local fixture records those timings automatically.
+
+```sh
+uv run --script scripts/verify_deployment_local.py --mixed-only --writers 4 --requests 80 --items 10 --replay-items 16 --reads 24
+```
+
+To attach production measurements after billing data arrives, save the provider deltas and effective rates for the whole run in a JSON object with a matching `run_id` and a `line_items` array. Each item has a descriptive `meter` and numeric `before`, `after` and `usd_per_unit` values. Include Worker requests and CPU, Durable Object requests, duration and storage, Pipelines, R2 and catalog operations, retained storage at the stated horizon, and query-service compute as applicable. Include the settled asynchronous work. Use separate items when billing tiers change. Document the provider, unit, measurement window and any baseline subtraction with each item.
+
+```sh
+uv run --no-project scripts/benchmark_mixed.py account mixed.json \
+  --queue-log query.stderr --billing billing.json
+```
+
+The incremental cost per million ordinary events is the sum of each measured counter delta multiplied by its effective unit price, normalized by all ordinary events including the seed. It includes the recording, setup and reading overhead at the selected mix. It excludes charges missing from the supplied line items. The raw run leaves cost unset.
+
 ## Local round trip
 
 ```sh
