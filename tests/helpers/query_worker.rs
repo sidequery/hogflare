@@ -145,6 +145,33 @@ HOGFLARE_REVIEWER_PASSWORD = "{PASSWORD}"
             .status(),
         StatusCode::FORBIDDEN
     );
+    let experiments = format!("http://127.0.0.1:{port}/experiments/api/definitions");
+    let read_only: Value = client
+        .get(&experiments)
+        .basic_auth("reviewer", Some(PASSWORD))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(read_only["writable"], false);
+    assert_eq!(read_only["experiments"], json!([]));
+    assert_eq!(
+        client
+            .post(experiments)
+            .basic_auth("reviewer", Some(PASSWORD))
+            .json(&json!({
+                "expected_revision":0,
+                "definition":{
+                    "name":"Checkout","flag":"checkout","control":"old","allocation":[],
+                    "conversion_event":"signup","guardrail_event":"$exception","window_hours":1
+                }
+            }))
+            .send()
+            .await?
+            .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
     shutdown_wrangler(&mut worker).await;
     cleanup_wrangler(&mut worker).await;
     query_process.abort();

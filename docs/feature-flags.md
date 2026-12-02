@@ -26,3 +26,15 @@ Rollout uses the first 60 bits of SHA-1 over the flag key, a period, the person 
 | GET | `/feature-flags/api/history` | Up to 20 newest revisions. Pass `before` with the oldest returned revision for the next page |
 | GET | `/feature-flags/api/history/:revision` | Full historical configuration |
 | POST | `/feature-flags/api/rollback` | `{"expected_revision":3,"revision":1}` |
+
+## Experiments
+
+Open **Experiments** with reviewer access and select an enabled person-level multivariate flag. An experiment uses all 2–8 variants on that flag and one shared split across its targeting rules. Choose the control, assign each variant a positive share totaling 100%, enter a primary conversion event and a guardrail event such as `$exception`, and set a 1–720 hour outcome window.
+
+Starting enrollment publishes the allocation and updates the selected flag's version. During enrollment and follow-up, the flag's definition is held in place while other flags can still be published. Stopping closes enrollment and leaves the split in place for one outcome window. After follow-up, **Publish variant** gives the selected variant 100% of eligible traffic. It checks the current flag revision and the original experiment flag definition before publishing. It preserves targeting, rollout, payloads, and other flags. Draft and stop changes use the same project-scoped revision journal as flag publications. They appear as experiment settings in revision history without adding deployment markers.
+
+Results use project-scoped `$feature_flag_called` events and the warehouse's identity links. The first eligible exposure assigns a person to an arm. A conversion or guardrail event counts once per person during the interval after that exposure, even if the event comes from another session or a linked ID. Only people whose full outcome window has elapsed enter the rates. Calls reporting a mismatched flag version, a pre-start evaluation time, a local override, or a bootstrap value are excluded from enrollment. People with conflicting variants stay in their first arm and are counted as mixed. Unversioned exposures are shown with a data quality warning. Warehouse delays and identity updates can change counts.
+
+The reviewer shows lift against the control, a sample-ratio check, and separate guardrail rates and changes. After follow-up, Newcombe intervals for percentage-point differences use a Bonferroni adjustment across all control comparisons and both outcomes. Intervals require at least 30 mature people in every arm and passing exposure checks, including a Pearson sample-ratio test with at least five expected people per arm and a mismatch threshold of `p < 0.01`. Publishing a variant is a reviewer decision.
+
+Experiment management needs a persistent flag store. Results need the DuckDB query service and normally captured SDK exposure and outcome events. On Workers, deploy the query service with the experiment-enabled Worker bundle.

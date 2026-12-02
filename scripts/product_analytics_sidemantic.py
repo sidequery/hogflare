@@ -702,6 +702,10 @@ class SidemanticAnalytics:
             from release_impact import query_releases
 
             return query_releases(self.layer.adapter.raw_connection, self.base_sql, query)
+        if operation == "experiments":
+            from experiments import query_experiment
+
+            return query_experiment(self.layer.adapter.raw_connection, self.base_sql["events"], query)
         if operation == "issues":
             from issue_queries import query_issues
 

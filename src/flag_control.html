@@ -177,7 +177,8 @@ async function historyPage(before) {
         button.type = "button";
         button.textContent = row.revision === 0 ? "Revision 0 · deployment configuration"
             : "Revision " + row.revision + " · " + new Date(row.published_at).toLocaleString()
-            + (row.restored_from != null ? " · restored revision " + row.restored_from : "");
+            + (row.restored_from != null ? " · restored revision " + row.restored_from : "")
+            + (row.experiment_only ? " · experiment settings" : "");
         button.onclick = guarded(async () => {
             const entry = await api("history/" + row.revision);
             restoreTarget = entry.revision;

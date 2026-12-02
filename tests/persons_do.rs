@@ -236,7 +236,12 @@ async fn worker_persists_identity_insights_and_flag_revisions(
         .json()
         .await?;
     let token = grant["token"].as_str().ok_or("missing insight token")?;
-    let flags = json!([{"key": "worker-checkout", "active": true, "rollout_percentage": 100}]);
+    let flags = json!([
+        {"key": "worker-checkout", "active": true, "rollout_percentage": 100},
+        {"key": "worker-test", "variants":[
+            {"key":"control","rollout_percentage":75}, {"key":"new","rollout_percentage":25}
+        ]}
+    ]);
     let revision: Value = reviewer(client.put(format!("{base_url}/feature-flags/api/config")))
         .json(&json!({"expected_revision":0,"configuration":flags}))
         .send()
@@ -245,6 +250,32 @@ async fn worker_persists_identity_insights_and_flag_revisions(
         .json()
         .await?;
     assert_eq!(revision["revision"], 1);
+    let experiments = format!("{base_url}/experiments/api/definitions");
+    let draft: Value = reviewer(client.post(&experiments))
+        .json(&json!({"expected_revision":revision["revision"], "definition":{
+            "name":"Worker split", "flag":"worker-test", "control":"control",
+            "conversion_event":"Purchased", "guardrail_event":"$exception", "window_hours":1,
+            "allocation":[{"variant":"control","basis_points":5000},{"variant":"new","basis_points":5000}]
+        }}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let run = format!(
+        "{experiments}/{}",
+        draft["experiment"]["id"]
+            .as_str()
+            .ok_or("missing experiment ID")?
+    );
+    let started: Value = reviewer(client.post(&run))
+        .json(&json!({"expected_revision":draft["revision"], "action":"start"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(started["experiment"]["status"], "running");
     let settings = json!({"console_errors":true,"failed_requests":true,
         "rule":{"path":"/checkout","flag":"worker-checkout","sample_percent":12.5}});
     reviewer(client.put(format!("{base_url}/replay/api/capture-settings")))
@@ -259,6 +290,26 @@ async fn worker_persists_identity_insights_and_flag_revisions(
     let mut wrangler = spawn_wrangler_dev(&config_path, port, temp_dir.path())?;
     wait_for_health(port, &mut wrangler).await?;
     let base_url = format!("http://127.0.0.1:{port}");
+    let experiments: Value =
+        reviewer(client.get(format!("{base_url}/experiments/api/definitions")))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+    assert_eq!(experiments["experiments"][0], started["experiment"]);
+    let flags: Value = client
+        .post(format!("{base_url}/flags?v=2"))
+        .json(&json!({"token":PROJECT, "distinct_id":"test-person"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(
+        flags["flags"]["worker-test"]["metadata"]["version"],
+        started["experiment"]["exposure_version"]
+    );
     let reopened: Value = reviewer(client.get(format!("{base_url}/analytics/api/insights/{id}")))
         .send()
         .await?
@@ -365,7 +416,11 @@ async fn worker_persists_identity_insights_and_flag_revisions(
         .error_for_status()?
         .json()
         .await?;
-    assert_eq!(history[0]["revision"], 1);
+    assert_eq!(history[0]["revision"], started["revision"]);
+    assert_eq!(history[1]["revision"], draft["revision"]);
+    assert_eq!(history[1]["experiment_only"], true);
+    assert_eq!(history[2]["revision"], revision["revision"]);
+    assert_eq!(history[3]["revision"], 0);
     assert_eq!(
         fetch_person(&client, &base_url, debug_token, "anon-1")
             .await?

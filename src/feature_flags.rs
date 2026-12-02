@@ -35,6 +35,30 @@ impl FeatureFlagStore {
         &self.configuration
     }
 
+    pub(crate) fn experiment_variants(&self, key: &str) -> Option<&[FeatureFlagVariant]> {
+        let flag = self.flags.iter().find(|flag| flag.key == key)?;
+        // A person-level experiment needs one common randomized split. Existing
+        // targeting and rollout rules can remain intact when every rule uses it.
+        let eligible = flag.active
+            && !key.trim().is_empty()
+            && key.len() <= 200
+            && (2..=8).contains(&flag.variants.len())
+            && flag
+                .variants
+                .iter()
+                .all(|variant| !variant.key.trim().is_empty() && variant.key.len() <= 200)
+            && (if flag.conditions.is_empty() {
+                matches!(default_target(flag), Target::Person)
+            } else {
+                flag.conditions.iter().all(|condition| {
+                    matches!(condition.target, Target::Person)
+                        && condition.variant.is_none()
+                        && condition.variants.is_empty()
+                })
+            });
+        eligible.then_some(&flag.variants)
+    }
+
     pub(crate) fn validate_rollouts(&self) -> Result<(), String> {
         for flag in &self.flags {
             let percentages = flag

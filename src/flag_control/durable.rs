@@ -48,21 +48,19 @@ impl RevisionStore for SqlStorage {
     }
 
     fn read(&self, revision: u32) -> Result<Option<Record>, FlagControlError> {
-        #[derive(Deserialize)]
-        struct Row {
-            record: String,
-        }
-        let rows = self
-            .exec(
-                "select record from revisions where revision = ?",
-                vec![i64::from(revision).into()],
-            )
-            .and_then(|cursor| cursor.to_array::<Row>())
-            .map_err(storage_error)?;
-        rows.into_iter()
-            .next()
-            .map(|r| serde_json::from_str(&r.record).map_err(storage_error))
-            .transpose()
+        load(
+            self,
+            "select record from revisions where revision = ?",
+            revision,
+        )
+    }
+
+    fn read_revision(&self, revision: u32) -> Result<Option<Revision>, FlagControlError> {
+        load(
+            self,
+            "select json_extract(record, '$.revision') as record from revisions where revision = ?",
+            revision,
+        )
     }
 
     fn insert(&self, record: &Record) -> Result<(), FlagControlError> {
@@ -76,6 +74,25 @@ impl RevisionStore for SqlStorage {
         .map_err(storage_error)?;
         Ok(())
     }
+}
+
+fn load<T: DeserializeOwned>(
+    store: &SqlStorage,
+    sql: &str,
+    revision: u32,
+) -> Result<Option<T>, FlagControlError> {
+    #[derive(Deserialize)]
+    struct Row {
+        record: String,
+    }
+    let rows = store
+        .exec(sql, vec![i64::from(revision).into()])
+        .and_then(|cursor| cursor.to_array::<Row>())
+        .map_err(storage_error)?;
+    rows.into_iter()
+        .next()
+        .map(|r| serde_json::from_str(&r.record).map_err(storage_error))
+        .transpose()
 }
 
 pub(super) async fn run(
