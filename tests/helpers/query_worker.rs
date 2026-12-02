@@ -150,7 +150,8 @@ HOGFLARE_REVIEWER_PASSWORD = "{PASSWORD}"
         .get(&experiments)
         .basic_auth("reviewer", Some(PASSWORD))
         .send()
-        .await?
+        .await
+        .map_err(|err| format!("Read experiment definitions: {err}\n{}", worker.logs()))?
         .error_for_status()?
         .json()
         .await?;
@@ -168,7 +169,8 @@ HOGFLARE_REVIEWER_PASSWORD = "{PASSWORD}"
                 }
             }))
             .send()
-            .await?
+            .await
+            .map_err(|err| format!("Create read-only experiment: {err}\n{}", worker.logs()))?
             .status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
