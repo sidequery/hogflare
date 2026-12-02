@@ -15,6 +15,7 @@ use uuid::Uuid;
 pub(crate) mod access;
 pub(crate) mod alerts;
 pub(crate) mod behavioral;
+mod cohorts;
 mod dashboards;
 #[cfg(target_arch = "wasm32")]
 mod durable;
@@ -103,6 +104,7 @@ impl Page {
 
 #[derive(Deserialize, Serialize)]
 enum Operation {
+    Cohort(cohorts::Action),
     Alert(alerts::Action),
     Dashboard(dashboards::Action),
     Save(SavedInsight),
@@ -121,6 +123,7 @@ enum Operation {
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 enum Output {
+    Cohort(cohorts::Reply),
     Alert(alerts::Reply),
     Dashboard(dashboards::ResultBody),
     One(SavedInsight),

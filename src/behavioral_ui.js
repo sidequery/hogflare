@@ -58,6 +58,10 @@
       if (controller.signal.aborted) return;
       plugin.render(results, result, {
         contributors: selection => queryBehavioralInsight(kind, definition, bounds, {...selection,as_of:result.as_of}, controller.signal),
+        saveCohort: (name, selection) => requestJson("/analytics/api/cohorts", null, {
+          method:"POST", headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({name, source:{definition, ...bounds, as_of:result.as_of, ...selection}}),
+        }),
       });
       results.hidden = false;
       status.textContent = "";
@@ -106,6 +110,7 @@
     document.title = byId("title").textContent + " · Hogflare";
     const def = record ? JSON.parse(record.query.definition) :
       (typeof plugin.defaultDefinition === "function" ? plugin.defaultDefinition() : structuredClone(plugin.defaultDefinition));
+    if (kind === "retention" && !record && url.has("cohort_id")) def.cohort_id = url.get("cohort_id");
     plugin.editor(fields, def);
     setRange(record?.query || {});
     byId("run").disabled = byId("save").disabled = false;

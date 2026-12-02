@@ -1926,6 +1926,7 @@
             </div>
           </form>
           </details>
+          <button class="button subtle" type="button" id="cohortRecordings" data-section="replays">Cohort recordings</button>
           <details class="replay-filters" id="captureSettings">
             <summary>Capture settings</summary>
             <form class="filters" id="captureSettingsForm">
@@ -2153,6 +2154,11 @@
     <script src="/static/release-ui.js"></script>
     <script>
       (() => {
+        document.getElementById("cohortRecordings").addEventListener("click", () => showCohortRecordings());
+        if (["/replay", "/replay/"].includes(location.pathname)) {
+          const cohort = new URLSearchParams(location.search).get("cohort_id");
+          if (cohort) showCohortRecordings(cohort);
+        }
         const panel = document.getElementById("captureSettings");
         const form = document.getElementById("captureSettingsForm");
         const fields = form.elements;

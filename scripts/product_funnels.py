@@ -212,13 +212,11 @@ def summarize(con, sql, parameters, definition, buckets, response):
     return response
 
 
-def contributors(con, sql, parameters, definition, query, response):
+def selection_filters(definition, query, parameters):
     step = integer(query.get("step"), "contributor step", 1, len(definition["steps"]))
     cohort = query.get("cohort", "reached")
     if cohort not in ("reached", "dropped") or (cohort == "dropped" and step == 1):
         raise ValueError("invalid funnel contributor cohort")
-    limit = integer(query.get("limit", 50), "contributor limit", 1, 100)
-    offset = integer(query.get("offset", 0), "contributor offset", 0, 999_999_999_999)
     granularity = definition["granularity"]
     filters = ["mature"]
     evidence = step
@@ -238,13 +236,20 @@ def contributors(con, sql, parameters, definition, query, response):
             raise ValueError("invalid funnel contributor breakdown")
         parameters["breakdown_key"] = key
         filters.append("breakdown_key = $breakdown_key")
+    return " and ".join(filters), evidence
+
+
+def contributors(con, sql, parameters, definition, query, response):
+    filters, evidence = selection_filters(definition, query, parameters)
+    limit = integer(query.get("limit", 50), "contributor limit", 1, 100)
+    offset = integer(query.get("offset", 0), "contributor offset", 0, 999_999_999_999)
     parameters.update(offset=offset, limit=limit)
     parameters["recording_paths"] = list(RECORDING_SESSION_PATHS)
     order = "entry_at desc, identity_kind, identity_id"
     rows = con.execute(f"""
         {sql}, selected as (
             select identity_id, identity_kind, step_1.occurred_at as entry_at, step_{evidence} as evidence
-            from progress where {' and '.join(filters)}
+            from progress where {filters}
         ), totals as (select count(*) as total from selected),
         page as (select * from selected order by {order} limit $limit offset $offset),
         snapshot_keys as (
@@ -276,21 +281,15 @@ def contributors(con, sql, parameters, definition, query, response):
                 total=total)
 
 
-def run(runner, query):
-    definition = validate_definition(query.get("definition"))
-    panel = query.get("panel", "summary")
-    if panel == "validate" and "date_from" not in query and "date_to" not in query:
-        return {"definition": definition}
-    if panel not in ("summary", "saved_result", "contributors", "validate"):
-        raise ValueError("unknown funnel panel")
+def population_bounds(definition, query):
     start, end = utc_timestamp(query.get("date_from")), utc_timestamp(query.get("date_to"))
     if start is None or end is None or start >= end:
         raise ValueError("funnel requires date_from before date_to")
     buckets = bucket_dates(start, end, definition["granularity"])
-    if panel == "validate":
-        return {"definition": definition}
     now = datetime.now(timezone.utc).replace(tzinfo=None)
-    as_of = utc_timestamp(query.get("as_of")) or now
+    as_of = utc_timestamp(query["as_of"]) if query.get("as_of") is not None else now
+    if as_of is None:
+        raise ValueError("funnel as_of requires an ISO timestamp")
     if as_of > now:
         raise ValueError("funnel as_of cannot be in the future")
     window = timedelta(hours=definition["window_hours"])
@@ -298,7 +297,81 @@ def run(runner, query):
     parameters = dict(team=query.get("team_id"), start_at=start, end_at=end, mature_through=mature_through,
                       observed_to=end + window if mature_through is not None and end < mature_through else as_of,
                       window_hours=definition["window_hours"])
-    response = dict(operation="product_funnel", period=dict(date_from=utc(start), date_to=utc(end)),
+    return parameters, buckets, as_of
+
+
+def cohort_members(events, source, team):
+    if not isinstance(source, dict) or not isinstance(source.get("as_of"), str):
+        raise ValueError("A saved cohort requires a fixed observation time")
+    definition = validate_definition(source.get("definition"))
+    parameters, _, _ = population_bounds(definition, {**source, "team_id": team})
+    filters, evidence = selection_filters(definition, source, parameters)
+    progress = progress_sql(events, definition, parameters)
+    return f"{progress} select identity_kind, identity_id, step_{evidence} as evidence from progress where {filters}", parameters
+
+
+def cohort_recordings(con, events, source, query):
+    members, parameters = cohort_members(events, source, query.get("team_id"))
+    limit = integer(query.get("limit", 50), "recording page size", 1, 100)
+    before = utc_timestamp(query.get("before_time"))
+    after_session = query.get("after_session")
+    if (before is None) != (after_session is None) or (after_session is not None and not isinstance(after_session, str)):
+        raise ValueError("Invalid recording cursor")
+    # Include recordings from any session belonging to a member, even when a
+    # legacy snapshot carried the session ID in place of the distinct ID.
+    rows = con.execute(f"""
+        with members as materialized ({members}), observations as (
+            select e.*, nullif(resolved_person_id, '') is not null as identity_kind,
+                   coalesce(nullif(resolved_person_id, ''), distinct_id) as member_identity
+            from ({events}) e where team_id is not distinct from $team
+        ), owned_sessions as (
+            select distinct session_id from observations o join members m
+              on o.identity_kind = m.identity_kind and o.member_identity = m.identity_id
+            where is_capture_event and nullif(session_id, '') is not null
+        ), snapshots as (
+            select identity_kind, member_identity, event_time,
+                json_extract_string(properties, $recording_paths) as keys,
+                json_type(properties, $recording_paths) as types,
+                coalesce(list_first(list_filter(keys, (key, i) ->
+                    types[i] = 'VARCHAR' and nullif(key, '') is not null)), distinct_id) as recording
+            from observations where event_type in ('$snapshot', '$snapshot_items') and event_time is not null
+        ), anchors as (
+          select evidence.session_id as session_id, min(evidence.occurred_at) as event_at
+          from members where evidence.session_id is not null group by evidence.session_id
+        )
+        select recording, min(event_time) as started_at, min(anchors.event_at) as event_at
+        from snapshots s left join anchors on anchors.session_id = s.recording
+        where nullif(recording, '') is not null and
+          (exists (from owned_sessions o where o.session_id = s.recording) or
+           exists (from members m where m.identity_kind = s.identity_kind and m.identity_id = s.member_identity))
+        group by recording
+        having cast($before_time as timestamp) is null or started_at < $before_time or
+               (started_at = $before_time and recording > $after_session)
+        order by started_at desc, recording limit $limit
+    """, {**parameters, "recording_paths": list(RECORDING_SESSION_PATHS), "limit": limit + 1,
+          "before_time": before, "after_session": after_session}).fetchall()
+    cursor = {"before_time": utc(rows[limit - 1][1]), "after_session": rows[limit - 1][0]} if len(rows) > limit else None
+    return {"recordings": [dict(session_id=session, started_at=utc(at), event_at=utc(anchor)) for session, at, anchor in rows[:limit]],
+            "next_cursor": cursor}
+
+
+def run(runner, query):
+    panel = query.get("panel", "summary")
+    if panel == "cohort_recordings":
+        return cohort_recordings(runner.layer.adapter.raw_connection, runner.base_sql["events"], query["source"], query)
+    definition = validate_definition(query.get("definition"))
+    if panel == "validate" and "date_from" not in query and "date_to" not in query:
+        return {"definition": definition}
+    if panel not in ("summary", "saved_result", "contributors", "validate", "validate_cohort"):
+        raise ValueError("unknown funnel panel")
+    parameters, buckets, as_of = population_bounds(definition, query)
+    if panel == "validate_cohort":
+        selection_filters(definition, query, parameters)
+        if not isinstance(query.get("as_of"), str):
+            raise ValueError("A saved cohort requires a fixed observation time")
+    if panel in ("validate", "validate_cohort"):
+        return {"definition": definition}
+    response = dict(operation="product_funnel", period=dict(date_from=utc(parameters["start_at"]), date_to=utc(parameters["end_at"])),
                     as_of=utc(as_of), window_hours=definition["window_hours"], granularity=definition["granularity"],
                     breakdown_property=definition.get("breakdown_property"))
     sql = progress_sql(runner.base_sql["events"], definition, parameters)

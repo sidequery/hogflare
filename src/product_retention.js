@@ -88,6 +88,23 @@
     const segment = input("segment_property", definition.segment_property || "");
     segment.placeholder = "Optional";
     field(container, "Segment by start-event property", segment);
+    const cohort = element("select");
+    cohort.name = "cohort_id";
+    cohort.add(new Option("All people", ""));
+    if (definition.cohort_id) cohort.add(new Option("Saved cohort", definition.cohort_id, true, true));
+    field(container, "Saved cohort", cohort);
+    if (typeof loadCohortOptions === "function") {
+      const options = element("select");
+      options.add(new Option("All people", ""));
+      loadCohortOptions(options, definition.cohort_id).then(() => {
+        const selected = cohort.value;
+        cohort.replaceChildren(...Array.from(options.options));
+        cohort.value = selected;
+      }).catch(error => {
+        const feedback = element("small", error.message);
+        cohort.after(feedback);
+      });
+    }
   }
 
   function read(container) {
@@ -101,7 +118,9 @@
       throw new Error("Enter a horizon from 1 to " + maxHorizon + " periods.");
     }
     const segment_property = value("segment_property");
-    return {start_event, return_event, period, horizon, ...(segment_property && {segment_property})};
+    const cohort_id = value("cohort_id");
+    return {start_event, return_event, period, horizon, ...(segment_property && {segment_property}),
+      ...(cohort_id && {cohort_id})};
   }
 
   function periodLabel(result, period, abbreviated = false) {
@@ -238,7 +257,7 @@
       const chart = element("section", undefined, "retention-card");
       const heading = element("div", undefined, "retention-heading");
       heading.append(element("h3", "Weighted return rate"),
-        element("p", number.format(group.cohort_size) + " people started", "retention-note"));
+        element("p", number.format(group.cohort_size) + (group.cohort_size === 1 ? " person" : " people") + " started", "retention-note"));
       chart.append(heading);
       if (group.curve.some(point => point.eligible)) {
         chart.append(curveChart(result, group, false), countsTable(result, group));

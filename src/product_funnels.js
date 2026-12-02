@@ -377,6 +377,32 @@
     pager.append(retry, previous, next);
     header.append(title, close);
     layout.append(header, subtitle, status, people, pager);
+    if (context.saveCohort) {
+      const form = element("form", null, "pf-options");
+      form.setAttribute("data-requires-publisher", "");
+      const name = input("cohort_name", "", "e.g. Checkout drop-offs", 120);
+      name.required = true;
+      const save = element("button", "Save cohort", "pf-button");
+      const feedback = element("p", "", "pf-note");
+      feedback.setAttribute("aria-live", "polite");
+      form.append(field("Cohort name", name), save);
+      layout.append(form, feedback);
+      form.addEventListener("submit", async event => {
+        event.preventDefault();
+        save.disabled = true;
+        try {
+          const {cohort: saved} = await context.saveCohort(name.value.trim(), {step: step.step, cohort,
+            ...(group?.bucket && {bucket: group.bucket}), ...(group?.value && {breakdown_value: group.value})});
+          const params = new URLSearchParams({cohort_id: saved.id});
+          const retention = element("a", "Use in retention");
+          retention.href = "/analytics/retention?" + params;
+          const recordings = element("a", "View recordings");
+          recordings.href = "/replay?" + params;
+          feedback.replaceChildren(document.createTextNode(saved.name + " saved. "), retention, " · ", recordings);
+          form.remove();
+        } catch (error) { feedback.textContent = error.message; save.disabled = false; }
+      });
+    }
     dialog.append(layout);
     document.body.append(dialog);
     dialogs.set(container, dialog);

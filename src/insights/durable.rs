@@ -52,6 +52,45 @@ impl DurableObject for InsightDurableObject {
         }
         let storage = self.state.storage();
         let output = match req.json::<Operation>().await? {
+            Operation::Cohort(action) => {
+                use super::cohorts::{page, Action, Reply};
+                match action {
+                    Action::Save(cohort) => {
+                        storage
+                            .put(
+                                &format!("z-cohort:{}", cohort.id),
+                                serde_json::to_string(&cohort)?,
+                            )
+                            .await?;
+                        Output::Cohort(Reply::One { cohort })
+                    }
+                    Action::Get(id) => {
+                        match storage.get::<String>(&format!("z-cohort:{id}")).await? {
+                            Some(value) => Output::Cohort(Reply::One {
+                                cohort: serde_json::from_str(&value)?,
+                            }),
+                            None => Output::Missing,
+                        }
+                    }
+                    Action::List { before, limit } => {
+                        let end = format!("z-cohort:{}", before.as_deref().unwrap_or("g"));
+                        let options = ListOptions::new()
+                            .prefix("z-cohort:")
+                            .end(&end)
+                            .reverse(true)
+                            .limit(limit + 1);
+                        let map = storage.list_with_options(options).await?;
+                        let mut rows = Vec::with_capacity(map.size() as usize);
+                        for value in map.values() {
+                            let record = value?
+                                .as_string()
+                                .ok_or_else(|| worker::Error::from("invalid cohort record"))?;
+                            rows.push(serde_json::from_str(&record)?);
+                        }
+                        Output::Cohort(page(rows, limit))
+                    }
+                }
+            }
             Operation::Alert(action) => Output::Alert(alert(&storage.sql(), action)?),
             Operation::Dashboard(action) => Output::Dashboard(dashboard(&storage.sql(), action)?),
             Operation::Save(record) => {

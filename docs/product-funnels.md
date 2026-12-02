@@ -12,6 +12,12 @@ An entrant is mature once their whole conversion window has elapsed. Mature entr
 
 Click a reached count to inspect the event that reached that step. A drop before a step means the person reached the preceding step and missed the selected step by their deadline. In that case, the preceding event supplies the evidence. The contributor list has pages of 50 and can be scoped by a breakdown group or trend bucket. A replay link is available when the evidence session has a recording in the same project and team. The link opens at the evidence event's timestamp. People can also be opened by their contributing actor ID.
 
+## Reuse a funnel cohort
+
+Open a reached or dropped count, enter a cohort name, and choose **Save cohort**. The cohort stores the funnel steps, selection, property filters, conversion window, entry dates, observation time, and any selected breakdown or entry bucket. Hogflare evaluates those rules against the current warehouse on each use. Late-arriving events, linked identities, or erased data can change membership. The cohort covers every matching person across contributor pages.
+
+**Use in retention** opens the retention editor with that population selected. Saved retention insights, dashboard tiles, and callable results keep the cohort selection. **View recordings** lists the members’ recorded sessions, including sessions outside the funnel entry dates. Opening a recording with drop-off evidence seeks to the preceding matched step. Other recordings open at the beginning. To reopen a cohort, choose **Saved cohort** in retention or **Cohort recordings** in Replay.
+
 ## Callable results
 
 The callable response identifies the analysis as `kind: funnel` and carries its metrics in `result`. The result contains `entered`, `converted`, `conversion_rate`, `pending`, step counts, a chronological `series`, and any entry-property `breakdowns`. `conversion_rate` is a fraction from zero to one, or null when there are no mature entrants. `steps[].dropped` counts people who reached the preceding step and missed the named step. The first step has no preceding drop-off. `as_of` gives the UTC observation time used for the conversion deadlines. `latest_matching_at` is the latest matched event used by any mature contributor and is null when no mature person entered.

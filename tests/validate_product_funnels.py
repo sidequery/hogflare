@@ -54,6 +54,7 @@ class ProductFunnels(unittest.TestCase):
         capture("exact-entry", "exact", "Open Pricing", "2025-06-02 03:00Z", market="US")
         capture("deadline", "exact", "Click Upgrade", "2025-06-03 03:00Z", "exact deadline", **{'offer/~."': "pro"})
         capture("legacy-recording", "exact deadline", "$snapshot", "2025-06-03 03:00Z")
+        capture("subsequent-recording", "exact", "$snapshot", "2025-06-05 10:00Z", "another recording")
         capture("outside-deadline", "exact", "Click Upgrade", "2025-06-03 03:00:00.000001Z", **{'offer/~."': "pro"})
         capture("first-trial", "returning", "Open Pricing", "2025-06-01 00:00Z")
         capture("second-trial", "returning", "Open Pricing", "2025-06-02 01:00Z")
@@ -128,6 +129,44 @@ class ProductFunnels(unittest.TestCase):
         self.assertEqual((ties["distinct_id"], ties["created_at"], ties["replay_url"]), ("ties", "2025-06-02T02:00:00+00:00", None))
         later = self.funnel(as_of="2025-06-04T00:00Z")
         self.assertEqual((later["entered"], later["converted"], later["pending"]), (6, 3, 0))
+
+    def test_saved_dropoff_filters_retention_and_pages_recordings_across_sessions(self):
+        source = {
+            "definition": {"steps": [{"event": "Open Pricing"}, {"event": "Click Upgrade"}, {"event": "Click Upgrade"}],
+                           "window_hours": 24, "breakdown_property": "market"},
+            "date_from": "2025-06-01", "date_to": "2025-06-03", "as_of": "2025-06-03T03:00:00Z",
+            "step": 3, "cohort": "dropped", "bucket": "2025-06-02", "breakdown_value": self.funnel()["breakdowns"][0]["value"],
+        }
+        retention = dict(operation="product_retention", definition={"start_event": "Open Pricing",
+            "return_event": "Click Upgrade", "period": "day", "horizon": 2, "cohort_id": "saved"},
+            team_id=1, date_from="2025-06-01", date_to="2025-06-04", as_of="2025-06-10", cohort_source=source)
+        summary = self.runner.run(retention)["groups"][0]
+        self.assertEqual(summary["cohort_size"], 1)
+        contributors = self.runner.run({**retention, "panel":"contributors", "cohort_date":"2025-06-02", "period_index":1})
+        self.assertEqual([r["identity_id"] for r in contributors["contributors"]], ["exact"])
+        first = self.funnel(panel="cohort_recordings", source=source, limit=1)
+        self.assertEqual(first["recordings"][0]["session_id"], "another recording")
+        self.assertEqual(first["next_cursor"]["after_session"], "another recording")
+        second = self.funnel(panel="cohort_recordings", source=source, limit=1, **first["next_cursor"])
+        self.assertEqual(second["recordings"][0]["session_id"], "exact deadline")
+        self.assertEqual(second["recordings"][0]["event_at"], "2025-06-03T03:00:00+00:00")
+        self.assertIsNone(second["next_cursor"])
+        invalid = self.runner.run({**retention, "cohort_source": None})
+        self.assertIn("validation_error", invalid)
+        # An empty or erased population must never fall back to the whole project.
+        empty = {**source, "breakdown_value": "0" * 64}
+        self.assertEqual(self.runner.run({**retention, "cohort_source": empty})["groups"][0]["cohort_size"], 0)
+
+    def test_saved_dropoff_includes_people_beyond_the_contributor_page(self):
+        source = {"definition":{"steps":[{"event":"Start Subscription"},{"event":"Never completed"}]},
+                  "date_from":"2025-07-01","date_to":"2025-07-02","as_of":"2025-07-04","step":2,"cohort":"dropped"}
+        query = dict(operation="product_retention", definition={"start_event":"Start Subscription",
+            "return_event":"Subscribe","period":"day","horizon":1,"cohort_id":"all-drops"}, team_id=1,
+            date_from="2025-07-01", date_to="2025-07-02", as_of="2025-07-04", cohort_source=source)
+        group = self.runner.run(query)["groups"][0]
+        self.assertEqual((group["cohort_size"], group["curve"][0]["retained"]), (105, 102))
+        reached = {**source, "cohort":"reached", "step":1}
+        self.assertEqual(self.runner.run({**query, "cohort_source":reached})["groups"][0], group)
 
     def test_whole_population_counts_and_stable_contributor_pages(self):
         query = dict(date_from="2025-07-01", date_to="2025-07-02", as_of="2025-07-04",
