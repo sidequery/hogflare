@@ -3674,7 +3674,7 @@
         left.className = "analytics-control-left";
         const edit = insightButton(insightQueryLabel(), showInsightEditor);
         edit.prepend(insightIcon("events"));
-        left.append(edit, renderAnalyticsFilterMenu(), renderAnalyticsActiveFilters());
+        left.append(insightKindPicker("trend"), edit, renderAnalyticsFilterMenu(), renderAnalyticsActiveFilters());
 
         const right = document.createElement("div");
         right.className = "analytics-control-right";
@@ -5041,6 +5041,10 @@
           try {
             const saved = await requestJson("/analytics/api/insights/" + encodeURIComponent(params.get("insight")));
             if (state.section !== "analytics") return;
+            if (saved.query.kind && insightKinds[saved.query.kind]?.script) {
+              location.replace(insightKinds[saved.query.kind].path + "?" + new URLSearchParams({insight:saved.id}));
+              return;
+            }
             params = new URLSearchParams(saved.query);
             preset = params.get("date_preset") || "";
             openedInsight = saved;

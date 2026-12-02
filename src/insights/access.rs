@@ -11,7 +11,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use super::{error, parse_id, Operation, Output, SavedInsight};
+use super::{error, parse_id, Operation, Output};
 use crate::{product_analytics::ProductAnalyticsQuery, AppState};
 
 pub(crate) fn management() -> Router<AppState> {
@@ -113,9 +113,9 @@ async fn revoke(State(state): State<AppState>, Path(id): Path<String>) -> Respon
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Dates {
-    date_from: Option<String>,
-    date_to: Option<String>,
+pub(super) struct Dates {
+    pub(super) date_from: Option<String>,
+    pub(super) date_to: Option<String>,
 }
 
 fn instant(value: &str) -> Result<DateTime<Utc>, &'static str> {
@@ -138,16 +138,15 @@ fn bucket_number(time: DateTime<Utc>, grain: &str) -> i64 {
     }
 }
 
-fn chart_query(
-    record: &SavedInsight,
+pub(super) fn chart_query(
+    saved: &std::collections::BTreeMap<String, String>,
     project: &str,
     dates: Dates,
 ) -> Result<ProductAnalyticsQuery, &'static str> {
-    let query = serde_urlencoded::to_string(&record.query).map_err(|_| "Invalid insight query.")?;
+    let query = serde_urlencoded::to_string(saved).map_err(|_| "Invalid insight query.")?;
     let mut query: ProductAnalyticsQuery =
         serde_urlencoded::from_str(&query).map_err(|_| "Invalid insight query.")?;
-    let preset = record
-        .query
+    let preset = saved
         .get("date_preset")
         .map(String::as_str)
         .or_else(|| (query.date_from.is_none() && query.date_to.is_none()).then_some("30d"));
@@ -268,7 +267,10 @@ async fn run(
         Ok(Output::One(record)) => record,
         _ => return unavailable(),
     };
-    let query = match chart_query(&record, project, dates) {
+    if record.query.contains_key("kind") {
+        return super::behavioral::saved_result(&state, project, &record, dates).await;
+    }
+    let query = match chart_query(&record.query, project, dates) {
         Ok(query) => query,
         Err(message) => return error(StatusCode::BAD_REQUEST, message),
     };

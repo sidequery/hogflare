@@ -682,6 +682,15 @@ class SidemanticAnalytics:
         if query.get("api_key") not in (None, self.config.project):
             raise ValueError("query project does not match configured analytics project")
         operation = query.get("operation")
+        if operation == "product_funnel":
+            import product_funnels
+
+            try:
+                if query.get("panel") == "validate":
+                    return {"definition": product_funnels.validate_definition(query.get("definition"))}
+                return product_funnels.run(self, query)
+            except ValueError as exc:
+                return {"validation_error": str(exc)}
         if operation == "ai_activity":
             from ai_activity import query_activity
 

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Product analytics · Hogflare</title>
+  <link rel="stylesheet" href="/static/reviewer.css">
+  <style>
+    .workbench .heading,.analysis-actions,.period-controls {display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+    .analysis-actions {margin-left:auto}.analysis-actions button {white-space:nowrap}
+    #editor,#analysis {padding:16px;margin-bottom:16px;min-width:0}
+    #analysis {overflow-x:auto}
+    #fields {display:grid;gap:10px;margin-bottom:14px}
+    .workbench label,.insight-dialog label {display:grid;gap:4px;font-size:13px}
+    .period-controls {align-items:end}.period-controls button {margin-left:auto}
+    .insight-dialog {box-sizing:border-box;width:min(480px,calc(100% - 24px));max-height:85dvh;border:1px solid #d2d0d7;border-radius:8px;padding:18px;color:var(--workspace-ink);font:14px/1.45 var(--workspace-font)}
+    .insight-dialog::backdrop {background:#201f273d}
+    .insight-dialog header,.insight-list-row {display:flex;align-items:center;justify-content:space-between;gap:8px}
+    .insight-dialog h2 {margin:0;font-size:17px}.insight-dialog form,.insight-results {display:grid;gap:10px;margin-top:12px}
+    .insight-dialog input,.insight-dialog button {font:inherit;padding:6px 9px;border:1px solid #d2d0d7;border-radius:5px;background:white}
+    .insight-dialog [role=status]:empty {display:none}
+    @media(max-width:640px){.analysis-actions{margin-left:0}.workbench input,.workbench select{max-width:100%}.period-controls button{margin-left:0}}
+  </style>
+</head>
+<body>
+<!-- reviewer-navigation -->
+<main class="workbench">
+  <header class="heading"><h1 id="title">Product analytics</h1><div class="analysis-actions">
+    <span id="picker"></span><button type="button" id="library">Saved insights</button><button type="button" id="save" disabled>Save insight</button>
+  </div></header>
+  <form id="editor" class="surface">
+    <div id="fields"></div>
+    <div class="period-controls">
+      <label>Date range<select id="range"></select></label>
+      <label hidden id="from-label">From (UTC)<input type="datetime-local" step="any" id="from"></label>
+      <label hidden id="to-label">Until (UTC, exclusive)<input type="datetime-local" step="any" id="to"></label>
+      <button type="submit" id="run" class="primary" disabled>Run analysis</button>
+    </div>
+  </form>
+  <p id="status" role="status" class="notice"></p>
+  <section id="analysis" aria-label="Insight results" class="surface" hidden></section>
+</main>
+<script src="/static/insights-ui.js"></script>
+<script src="/static/behavioral-ui.js"></script>
+</body>
+</html>

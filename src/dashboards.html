@@ -206,6 +206,20 @@
   }
   async function fillTile(tile, id, bounds, signal) {
     const saved = await requestJson(insightApi+"/"+id, null, {signal});
+    if (saved.query.kind) {
+      const {kind} = saved.query;
+      const plugin = await insightModule(kind);
+      const detail = insightKinds[kind].path + "?" + new URLSearchParams({insight:id,...bounds});
+      const heading = el("h2");
+      heading.append(link(saved.name, detail));
+      tile.replaceChildren(heading, el("small", plugin.label));
+      const result = await queryBehavioralInsight(kind, JSON.parse(saved.query.definition), bounds, undefined, signal);
+      const preview = el("div", null, "behavior-preview");
+      tile.append(preview);
+      plugin.renderTile(preview, result);
+      tile.append(link("Explore " + plugin.label.toLowerCase(), detail, "explore"));
+      return;
+    }
     const query = new URLSearchParams(saved.query);
     query.delete("date_preset");
     for (const [key, value] of Object.entries(bounds)) query.set(key,value);

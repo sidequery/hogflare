@@ -127,6 +127,7 @@ for line in sys.stdin:
     for path in [
         "/",
         "/analytics/api/charts",
+        "/analytics/funnels",
         "/dashboards",
         "/replay/api/events",
         "/ai-activity",
@@ -137,6 +138,31 @@ for line in sys.stdin:
         assert!(response.headers().contains_key("www-authenticate"));
     }
     let chart_url = format!("{app_url}/analytics/api/charts");
+    let analysis_url = format!("{app_url}/analytics/api/behavioral-insights");
+    for (response, status) in [
+        (
+            client
+                .post(&analysis_url)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap(),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            client
+                .post(&analysis_url)
+                .basic_auth("reviewer", Some("user-test"))
+                .query(&[("api_key", "other")])
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap(),
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        assert_eq!(response.status(), status);
+    }
     let chart = client
         .get(&chart_url)
         .basic_auth("reviewer", Some("user-test"))

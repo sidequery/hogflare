@@ -631,6 +631,7 @@ fn router(state: AppState) -> Router {
         .layer(axum::middleware::from_fn(capture_v1::sdk_cors));
     let review = Router::new()
         .merge(insights::routes())
+        .merge(insights::behavioral::routes())
         .merge(insights::access::management())
         .merge(flag_control::routes())
         .merge(issues::routes())
