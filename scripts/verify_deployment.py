@@ -1,7 +1,6 @@
 """Send a first event with the pinned official SDK, then qualify chart and replay reads."""
 
 import argparse
-import base64
 import json
 import os
 import subprocess
@@ -13,6 +12,8 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from admin_auth import admin_headers
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -27,7 +28,8 @@ class RequestFailure(RuntimeError):
 
 
 class Client:
-    def __init__(self, base, project, password):
+    @staticmethod
+    def origin(base):
         url = urlsplit(base)
         if (
             url.scheme not in ("https", "http")
@@ -41,25 +43,30 @@ class Client:
             raise ValueError(
                 "Supply the origin of the deployment, without credentials, path, or query"
             )
-        if url.scheme == "http" and url.hostname not in ("localhost", "127.0.0.1", "::1"):
+        if url.scheme == "http" and url.hostname not in (
+            "localhost",
+            "127.0.0.1",
+            "::1",
+        ):
             raise ValueError("Use HTTPS for a remote deployment")
-        self.base = base.rstrip("/")
+        return base.rstrip("/")
+
+    def __init__(self, base, project, credentials, *, admin_origin=None):
+        self.base = self.origin(base)
+        self.admin_origin = self.origin(admin_origin) if admin_origin else self.base
+        self.admin_headers = credentials
         self.project = project
-        self.auth = (
-            ("Basic " + base64.b64encode(f"reviewer:{password}".encode()).decode())
-            if password
-            else None
-        )
         self.opener = build_opener(NoRedirect())
 
     def request(self, path, *, payload=None, query=None, reviewer=False, timeout=30):
-        endpoint = self.base + path + ("?" + urlencode(query) if query else "")
+        origin = self.admin_origin if reviewer else self.base
+        endpoint = origin + path + ("?" + urlencode(query) if query else "")
         body = json.dumps(payload, separators=(",", ":")).encode() if payload is not None else None
         headers = {"Accept": "application/json"}
         if body is not None:
             headers["Content-Type"] = "application/json"
-        if reviewer and self.auth:
-            headers["Authorization"] = self.auth
+        if reviewer:
+            headers.update(self.admin_headers)
         start = time.perf_counter()
         try:
             with self.opener.open(
@@ -67,6 +74,7 @@ class Client:
             ) as response:
                 raw = response.read()
         except HTTPError as err:
+            err.close()
             raise RequestFailure(path, err.code) from err
         latency_ms = (time.perf_counter() - start) * 1000
         return (json.loads(raw) if raw else None), latency_ms, len(body or b"")
@@ -74,7 +82,13 @@ class Client:
 
 def add_target(parser):
     parser.add_argument(
-        "--base-url", required=True, help="Explicit Hogflare origin to receive synthetic traffic"
+        "--admin-origin",
+        help="Explicit reviewer origin when Cloudflare Access fronts a separate hostname",
+    )
+    parser.add_argument(
+        "--base-url",
+        required=True,
+        help="Explicit Hogflare origin to receive synthetic traffic",
     )
     parser.add_argument(
         "--timeout",
@@ -93,7 +107,12 @@ def connect(args):
     key = os.environ.get("HOGFLARE_PROJECT_KEY")
     if not key:
         raise ValueError("Set HOGFLARE_PROJECT_KEY to the target project capture key")
-    return Client(args.base_url, key, os.environ.get("HOGFLARE_REVIEWER_PASSWORD"))
+    return Client(
+        args.base_url,
+        key,
+        admin_headers(),
+        admin_origin=args.admin_origin,
+    )
 
 
 def wait_visible(check, accepted_at, timeout, interval, *, allow_missing=False):

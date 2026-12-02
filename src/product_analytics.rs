@@ -70,6 +70,8 @@ pub struct ProductAnalyticsClient {
     worker: std::sync::Arc<Mutex<Option<SidemanticWorker>>>,
     #[cfg(not(target_arch = "wasm32"))]
     request_id: std::sync::Arc<AtomicU64>,
+    #[cfg(not(target_arch = "wasm32"))]
+    log_queue_timings: bool,
 }
 
 impl ProductAnalyticsClient {
@@ -80,6 +82,8 @@ impl ProductAnalyticsClient {
             worker: std::sync::Arc::new(Mutex::new(None)),
             #[cfg(not(target_arch = "wasm32"))]
             request_id: std::sync::Arc::new(AtomicU64::new(0)),
+            #[cfg(not(target_arch = "wasm32"))]
+            log_queue_timings: std::env::var("HOGFLARE_QUERY_QUEUE_TIMINGS").as_deref() == Ok("1"),
         }
     }
 
@@ -120,7 +124,16 @@ impl ProductAnalyticsClient {
         let payload =
             serde_json::to_string(&payload_value).map_err(ProductAnalyticsError::Serialize)?;
         let runtime = SidemanticRuntimeConfig::from_config(config);
+        let queued = self.log_queue_timings.then(std::time::Instant::now);
         let mut worker = self.worker.lock().await;
+        if let Some(started) = queued {
+            let queue_us = started.elapsed().as_micros() as u64;
+            eprintln!(
+                "{}",
+                json!({"type": "hogflare_query_queue", "acquired_utc": chrono::Utc::now(),
+                "request_id": request_id, "queue_us": queue_us})
+            );
+        }
         if worker
             .as_ref()
             .map(|existing| existing.runtime != runtime)

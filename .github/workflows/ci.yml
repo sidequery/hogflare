@@ -86,6 +86,7 @@ jobs:
           "$HOGFLARE_ANALYTICS_PYTHON" tests/validate_release_impact.py
           "$HOGFLARE_ANALYTICS_PYTHON" tests/validate_experiments.py
           "$HOGFLARE_ANALYTICS_PYTHON" tests/test_issue_sourcemaps.py
+          "$HOGFLARE_ANALYTICS_PYTHON" tests/test_qualification.py
 
       - name: Verify retention and erasure on disposable Iceberg tables
         run: uv run --script tests/validate_lifecycle.py
@@ -99,6 +100,7 @@ jobs:
           "$HOGFLARE_ANALYTICS_PYTHON" tests/qualify_experiments.py
           bun tests/js_client/replay_capture_controls.js
           uv run --script scripts/verify_deployment_local.py --browser-check --requests 5 --items 4 --reads 2
+          uv run --script scripts/verify_deployment_local.py --mixed-only --writers 2 --requests 5 --items 4 --replay-items 16 --reads 2
 
       - name: Verify current Python SDK capture
         run: uv run --script tests/validate_python_sdk.py --binary target/debug/hogflare

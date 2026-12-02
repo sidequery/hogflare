@@ -24,6 +24,8 @@ import uuid
 import duckdb
 
 from benchmark import add_workload, run_benchmark
+from benchmark_mixed import run_mixed
+from admin_auth import admin_headers
 from verify_deployment import Client, verify
 from verify_issue_investigation import verify_issue_investigation
 
@@ -122,9 +124,13 @@ def available_port():
 
 
 @contextmanager
-def process(binary, env, directory):
+def process(binary, env, directory, stderr=None):
     with subprocess.Popen(
-        [str(binary.resolve())], cwd=directory, env=env, start_new_session=True
+        [str(binary.resolve())],
+        cwd=directory,
+        env=env,
+        start_new_session=True,
+        stderr=stderr,
     ) as proc:
         try:
             yield proc
@@ -161,12 +167,13 @@ def local(args):
         safe_env = {
             key: value
             for key, value in os.environ.items()
-            if not key.startswith(("CLOUDFLARE_", "HOGFLARE_", "POSTHOG_", "PERSON_DEBUG_"))
+            if not key.startswith(("CLOUDFLARE_", "CF_ACCESS_", "HOGFLARE_", "POSTHOG_", "PERSON_DEBUG_"))
         }
         common = {
             **safe_env,
             "POSTHOG_API_KEY": project,
             "HOGFLARE_QUERY_TOKEN": str(uuid.uuid4()),
+            "HOGFLARE_APP_DIR": str(ROOT),
             "HOGFLARE_SOURCEMAPS_DIR": str(directory / "sourcemaps"),
             "HOGFLARE_ANALYTICS_MODEL_DIR": str(ROOT / "models"),
             "HOGFLARE_ANALYTICS_EVENTS_TABLE": "events",
@@ -178,11 +185,17 @@ def local(args):
         if os.environ.get("HOGFLARE_ANALYTICS_PYTHON"):
             common["HOGFLARE_ANALYTICS_PYTHON"] = os.environ["HOGFLARE_ANALYTICS_PYTHON"]
         query_port = available_port()
+        queue_log = directory / "query.stderr"
         service = stack.enter_context(
             process(
                 args.query_binary,
-                {**common, "HOGFLARE_QUERY_ADDR": f"127.0.0.1:{query_port}"},
+                {
+                    **common,
+                    "HOGFLARE_QUERY_ADDR": f"127.0.0.1:{query_port}",
+                    "HOGFLARE_QUERY_QUEUE_TIMINGS": "1" if args.mixed_only else "0",
+                },
                 directory,
+                stack.enter_context(queue_log.open("w")) if args.mixed_only else None,
             )
         )
         wait_listener(service, query_port)
@@ -207,7 +220,9 @@ def local(args):
         }
         app = stack.enter_context(process(args.binary, app_env, directory))
         wait_listener(app, app_port)
-        client = Client(f"http://127.0.0.1:{app_port}", project, password)
+        client = Client(f"http://127.0.0.1:{app_port}", project, admin_headers(app_env))
+        if args.mixed_only:
+            return {"mixed": run_mixed(client, args, queue_log)}
         result = {"canary": verify(client, args.timeout, args.poll)}
         if "failed_stage" not in result["canary"]:
             result["benchmarks"] = run_benchmark(client, args)
@@ -268,6 +283,12 @@ if __name__ == "__main__":
     parser.add_argument("--timeout", type=float, default=60)
     parser.add_argument("--poll", type=float, default=0.25)
     parser.add_argument(
+        "--mixed-only",
+        action="store_true",
+        help="Run the concurrent workload on the temporary warehouse",
+    )
+    parser.add_argument("--writers", type=int, default=2)
+    parser.add_argument(
         "--browser-check",
         action="store_true",
         help="Also exercise saving an insight, finding a contributor and opening its timestamped replay in Chromium",
@@ -279,7 +300,9 @@ if __name__ == "__main__":
     )
     add_workload(parser)
     args = parser.parse_args()
+    if args.mixed_only and (args.browser_check or args.keep_open):
+        parser.error("--mixed-only runs the concurrent workload independently")
     report = local(args)
-    if not args.keep_open or "failed_stage" in report["canary"]:
+    if not args.keep_open or "failed_stage" in report.get("canary", {}):
         print(json.dumps(report, indent=2))
-    sys.exit(int("failed_stage" in report["canary"]))
+    sys.exit(int("failed_stage" in report.get("canary", {})))
