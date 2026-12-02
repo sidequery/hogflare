@@ -11,6 +11,7 @@ pub mod importer;
 mod insights;
 mod issues;
 mod lifecycle;
+mod local_flags;
 pub mod models;
 pub mod persons;
 pub mod pipeline;
@@ -83,6 +84,7 @@ pub(crate) struct AppState {
     pub(crate) insights: insights::InsightStore,
     pub(crate) alerts: insights::alerts::Settings,
     pub(crate) flag_control: flag_control::FlagControl,
+    pub(crate) local_flag_access: Option<local_flags::LocalFlagAccess>,
     pub(crate) import_token: Option<String>,
     #[cfg(target_arch = "wasm32")]
     pub(crate) lifecycle: Option<Arc<lifecycle::LiveStore>>,
@@ -255,6 +257,7 @@ pub async fn run_with_config(config: Config) -> Result<(), RunError> {
     state.reviewer = config.reviewer;
     state.import_token = config.import_token;
     state.alerts = insights::alerts::native_settings();
+    state.local_flag_access = config.local_flag_access;
     let flags_dir = std::env::var_os("HOGFLARE_FLAGS_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| ".wrangler/state/flags".into());
@@ -359,6 +362,7 @@ pub async fn fetch(
     state.ingest_project_token = config.posthog_project_api_key.clone();
     state.reviewer = config.reviewer;
     state.import_token = config.import_token;
+    state.local_flag_access = config.local_flag_access;
     state.insights = insights::InsightStore::from_env(&env);
     state.alerts = insights::alerts::worker_settings(&env);
     state.lifecycle = lifecycle::LiveStore::from_env(&env).map(Arc::new);
@@ -727,6 +731,7 @@ fn router(state: AppState) -> Router {
         .merge(sdk)
         .merge(review)
         .merge(insights::access::results())
+        .merge(local_flags::routes())
         .route("/internal/import/identity", post(identity_import::apply))
         .route("/static/replay/:asset", get(ui::replay_asset))
         .route(
@@ -768,6 +773,7 @@ fn build_state(
         insights: insights::InsightStore::default(),
         alerts: insights::alerts::Settings::default(),
         flag_control: flag_control::FlagControl::default(),
+        local_flag_access: None,
         import_token: None,
         #[cfg(target_arch = "wasm32")]
         lifecycle: None,
@@ -2376,15 +2382,12 @@ async fn evaluate_with_flag_store(
         }
     }
 
+    person_properties.insert("distinct_id".to_owned(), Value::String(distinct_id.clone()));
     if let Some(overrides) = payload.person_properties.as_ref() {
         for (key, value) in overrides {
             person_properties.insert(key.clone(), value.clone());
         }
     }
-    person_properties
-        .entry("distinct_id".to_string())
-        .or_insert_with(|| Value::String(distinct_id.clone()));
-
     let groups = payload.groups.clone().unwrap_or_default();
     let mut group_properties: std::collections::HashMap<String, serde_json::Map<String, Value>> =
         std::collections::HashMap::new();
@@ -2394,13 +2397,12 @@ async fn evaluate_with_flag_store(
             .group_store
             .get_snapshot(group_type, group_key)
             .await?;
-        if let Some(record) = snapshot.record {
-            let mut props = record.properties;
-            props
-                .entry("$group_key".to_string())
-                .or_insert_with(|| Value::String(group_key.clone()));
-            group_properties.insert(group_type.clone(), props);
-        }
+        let mut props = snapshot
+            .record
+            .map(|record| record.properties)
+            .unwrap_or_default();
+        props.insert("$group_key".to_owned(), Value::String(group_key.clone()));
+        group_properties.insert(group_type.clone(), props);
     }
 
     if let Some(overrides) = payload.group_properties.as_ref() {
@@ -2410,11 +2412,6 @@ async fn evaluate_with_flag_store(
             let merged = group_properties.entry(group_type.clone()).or_default();
             for (key, value) in converted {
                 merged.insert(key, value);
-            }
-            if let Some(group_key) = groups.get(group_type) {
-                merged
-                    .entry("$group_key".to_string())
-                    .or_insert_with(|| Value::String(group_key.clone()));
             }
         }
     }

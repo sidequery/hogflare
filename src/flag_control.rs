@@ -427,15 +427,22 @@ impl FlagControl {
         &self,
         initial: &Arc<FeatureFlagStore>,
     ) -> Result<Arc<FeatureFlagStore>, FlagControlError> {
+        Ok(self.effective_revision(initial).await?.1)
+    }
+
+    pub(crate) async fn effective_revision(
+        &self,
+        initial: &Arc<FeatureFlagStore>,
+    ) -> Result<(u32, Arc<FeatureFlagStore>), FlagControlError> {
         if matches!(self, Self::Deployment) {
-            return Ok(initial.clone());
+            return Ok((0, initial.clone()));
         }
         let entry: Option<Revision> = self.run(Operation::Read { revision: None }).await?;
         match entry {
             Some(entry) => FeatureFlagStore::from_configuration(entry.configuration)
-                .map(Arc::new)
+                .map(|store| (entry.revision, Arc::new(store)))
                 .map_err(storage_error),
-            None => Ok(initial.clone()),
+            None => Ok((0, initial.clone())),
         }
     }
 

@@ -21,6 +21,7 @@ use tokio::process::{Child, Command};
 
 const PROJECT: &str = "phc_workerd_test";
 const PASSWORD: &str = "worker-reviewer-test";
+const FLAGS_SECRET: &str = "phx_worker_flag_definitions_test";
 const OPERATOR: &str = "worker-operator-test";
 // Wrangler starts several listeners and uses a local Worker registry during startup.
 static WRANGLER_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -238,6 +239,15 @@ async fn worker_persists_identity_insights_and_flag_revisions(
         .json()
         .await?;
     let token = grant["token"].as_str().ok_or("missing insight token")?;
+    let definitions_path = format!("/flags/definitions?token={PROJECT}&send_cohorts");
+    let before = client
+        .get(format!("{base_url}{definitions_path}"))
+        .bearer_auth(FLAGS_SECRET)
+        .send()
+        .await?
+        .error_for_status()?;
+    let initial_etag = before.headers()["etag"].clone();
+    assert_eq!(before.json::<Value>().await?["flags"], json!([]));
     let flags = json!([
         {"key": "worker-checkout", "active": true, "rollout_percentage": 100},
         {"key": "worker-test", "variants":[
@@ -412,6 +422,34 @@ async fn worker_persists_identity_insights_and_flag_revisions(
         .json()
         .await?;
     assert_eq!(evaluated["featureFlags"]["worker-checkout"], true);
+    let definitions = client
+        .get(format!("{base_url}{definitions_path}"))
+        .bearer_auth(FLAGS_SECRET)
+        .header("if-none-match", initial_etag)
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(definitions.status(), 200);
+    assert_eq!(definitions.headers()["cache-control"], "private, no-store");
+    let published_etag = definitions.headers()["etag"].clone();
+    let body: Value = definitions.json().await?;
+    assert_eq!(body["flags"][0]["key"], "worker-checkout");
+    assert_eq!(body["flags"][0]["filters"]["groups"][0]["rollout_percentage"], 100.0);
+    let legacy_path = format!("/api/feature_flag/local_evaluation/?token={PROJECT}");
+    assert_eq!(
+        client.get(format!("{base_url}{legacy_path}"))
+            .bearer_auth(FLAGS_SECRET)
+            .header("if-none-match", &published_etag)
+            .send().await?.status(),
+        304
+    );
+    assert_eq!(
+        client.get(format!("{base_url}{legacy_path}"))
+            .bearer_auth(PROJECT)
+            .header("if-none-match", published_etag)
+            .send().await?.status(),
+        401
+    );
     let history: Value = reviewer(client.get(format!("{base_url}/feature-flags/api/history")))
         .send()
         .await?
@@ -502,6 +540,7 @@ CLOUDFLARE_PIPELINE_TIMEOUT_SECS = "5"
 PERSON_DEBUG_TOKEN = "{debug_token}"
 POSTHOG_API_KEY = "{PROJECT}"
 HOGFLARE_REVIEWER_PASSWORD = "{PASSWORD}"
+HOGFLARE_LOCAL_FLAG_SECRET = "{FLAGS_SECRET}"
 HOGFLARE_LIFECYCLE_TOKEN = "{OPERATOR}"
 HOGFLARE_IMPORT_TOKEN = "worker-import-test"
 POSTHOG_SESSION_RECORDING_ENDPOINT = "/s/"

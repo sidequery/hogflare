@@ -113,6 +113,8 @@ The Durable Object is the source of truth for the current person record. When `C
 
 Feature flags and SDK remote config are evaluated in the Worker and exposed via `/array/:token/config`, `/decide`, and `/flags`.
 
+Server SDKs can poll authenticated flag definitions at `/flags/definitions` and the older `/api/feature_flag/local_evaluation/` route. See the [configuration and supported rules for local evaluation](feature-flags.md#server-sdk-local-evaluation).
+
 `HOGFLARE_FEATURE_FLAGS` supplies the initial configuration. Reviewers can edit flags, preview evaluations and publish revisions in the [feature flag editor](feature-flags.md). The initial JSON accepts either form:
 
 - `{ "flags": [ ... ] }`

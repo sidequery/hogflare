@@ -16,6 +16,49 @@ An omitted `aggregation_group_type_index` on a condition inherits the flag's tar
 
 Rollout uses the first 60 bits of SHA-1 over the flag key, a period, the person or group identifier, and the optional salt. It divides that integer by `0x0fffffffffffffff` and scales to a percentage. Variant selection uses the same calculation with the salt `variant`. A person's bucket stays fixed across release conditions. [PostHog release conditions](https://posthog.com/docs/feature-flags/creating-feature-flags#release-conditions)
 
+## Server SDK local evaluation
+
+Generate a dedicated random project secret with `printf 'phx_%s\n' "$(openssl rand -hex 32)"` in your secret management workflow. Give the same value to Hogflare as `HOGFLARE_LOCAL_FLAG_SECRET` and to the server process running the SDK. For the native receiver, set it in the receiver's environment. On Cloudflare, set it with `bunx wrangler secret put HOGFLARE_LOCAL_FLAG_SECRET`. The deployment must also set `POSTHOG_API_KEY` to its public project key.
+
+```js
+import { PostHog } from 'posthog-node'
+
+const posthog = new PostHog(process.env.POSTHOG_API_KEY, {
+  host: process.env.HOGFLARE_URL,
+  secretKey: process.env.HOGFLARE_LOCAL_FLAG_SECRET,
+})
+const flags = await posthog.evaluateFlags('user-123', {
+  groups: { company: 'acme' },
+  groupProperties: { company: { plan: 'enterprise' } },
+})
+const enabled = flags.isEnabled('checkout')
+```
+
+```python
+import os
+from posthog import Posthog
+
+posthog = Posthog(
+    os.environ["POSTHOG_API_KEY"],
+    host=os.environ["HOGFLARE_URL"],
+    secret_key=os.environ["HOGFLARE_LOCAL_FLAG_SECRET"],
+)
+flags = posthog.evaluate_flags(
+    "user-123",
+    groups={"company": "acme"},
+    group_properties={"company": {"plan": "enterprise"}},
+)
+enabled = flags.is_enabled("checkout")
+```
+
+Node versions before 5.40.0 use `personalApiKey` and older Python clients use `personal_api_key` for the same credential. Keep that credential in server-side code and use HTTPS outside loopback. [PostHog local evaluation guide](https://posthog.com/docs/feature-flags/local-evaluation)
+
+The SDK polls `GET /flags/definitions?token=<public-project-key>&send_cohorts`, or `GET /api/feature_flag/local_evaluation/` on an older SDK, with the secret in an Authorization bearer header. The definitions are private and conditional requests return HTTP 304 while the published revision is unchanged. Drafts stay in the reviewer API. Publishing, disabling, deleting, and rolling back a flag take effect in each client after its next successful poll. Node's `reloadFeatureFlags()` and Python's `load_feature_flags()` can refresh definitions explicitly.
+
+Local evaluation supports person and group bucketing, release-rule fallthrough, stable variants, JSON variant payloads, string equality or inclusion, and `is_set`. Pass the required person and group properties when evaluating flags from your server. When an SDK cannot resolve a required property from the supplied context, it can use `/flags` to evaluate against Hogflare's stored properties. Use scalar strings for string targeting. Early exit, mixed person and group conditions in the same flag, ambiguous fallthrough across different variant overrides, per-condition variant distributions, custom salts, evaluation contexts, and other unsupported filters are evaluated remotely. SDKs report Hogflare's remote-only definitions as requiring experience continuity. Strict local evaluation leaves those flags unresolved.
+
+To rotate access, replace the receiver secret, then update and restart SDK clients with the new credential. Removing the secret disables definition retrieval. Node 5.34.1 and 6.2.1 retain any snapshot already in memory after an HTTP 401, so restart clients using the old credential to discard downloaded definitions. For a flag that must stop serving, publish it as disabled and allow clients to poll before retiring their credential. Remote flag evaluation remains available through the normal project-token contract.
+
 ## Reviewer API
 
 | Method | Path | Request |

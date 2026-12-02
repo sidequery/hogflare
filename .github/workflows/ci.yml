@@ -99,3 +99,8 @@ jobs:
 
       - name: Verify current Python SDK capture
         run: uv run --script tests/validate_python_sdk.py --binary target/debug/hogflare
+
+      - name: Verify server SDK local flag evaluation
+        run: |
+          uv run --script tests/validate_local_flag_evaluation.py --binary target/debug/hogflare
+          uv run --no-project --with posthog==3.25.0 python tests/validate_local_flag_evaluation.py --sdk python
