@@ -77,12 +77,11 @@ def mature(cohort, period, step, as_of):
 
 def run(runner, query):
     definition = validate_definition(query.get("definition"))
-    if query.get("panel") == "validate":
-        return {"definition": definition}
-
     panel = query.get("panel", "summary")
-    if panel not in ("summary", "contributors", "saved_result"):
+    if panel not in ("summary", "contributors", "saved_result", "validate"):
         raise ValueError("Unknown retention panel")
+    if panel == "validate" and "date_from" not in query and "date_to" not in query:
+        return {"definition": definition}
 
     start = timestamp(query.get("date_from"), "date_from")
     end = timestamp(query.get("date_to"), "date_to")
@@ -95,6 +94,8 @@ def run(runner, query):
     cohort_count = (last - first).days // step + 1
     if cohort_count > MAX_COHORTS[period]:
         raise ValueError(f"Retention can display at most {MAX_COHORTS[period]} {period} cohorts")
+    if panel == "validate":
+        return {"definition": definition}
 
     now = utc_now()
     as_of = timestamp(query["as_of"], "as_of") if query.get("as_of") is not None else now

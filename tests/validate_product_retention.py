@@ -198,6 +198,22 @@ class ProductRetentionTests(unittest.TestCase):
         checked = run(None, {"panel": "validate", "definition": {**DEFINITION, "start_event": " Start "}})
         self.assertEqual(checked, {"definition": DEFINITION})
 
+    def test_save_validation_uses_the_retention_result_range_limits(self):
+        for period, date_to, over_limit, maximum in (
+            ("day", "2025-01-01", "2025-01-02", 366),
+            ("week", "2025-12-29", "2025-12-30", 104),
+        ):
+            with self.subTest(period=period):
+                definition = {**DEFINITION, "period": period}
+                query = {"panel": "validate", "definition": definition, "date_from": "2024-01-01"}
+                self.assertEqual(run(None, {**query, "date_to": date_to}), {"definition": definition})
+                with self.assertRaisesRegex(ValueError, f"at most {maximum} {period} cohorts"):
+                    run(None, {**query, "date_to": over_limit})
+                with self.assertRaisesRegex(ValueError, "date_from must be before date_to"):
+                    run(None, {**query, "date_to": "2024-01-01"})
+                with self.assertRaisesRegex(ValueError, "date_to must be an ISO timestamp"):
+                    run(None, query)
+
 
 if __name__ == "__main__":
     unittest.main()
