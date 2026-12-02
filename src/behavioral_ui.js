@@ -100,6 +100,7 @@
     if (url.has("insight")) {
       record = await requestJson("/analytics/api/insights/" + encodeURIComponent(url.get("insight")));
       if (record.query.kind !== kind) { location.replace(record.url); return; }
+      if (kind === "funnel") byId("library").after(insightButton("Alerts", () => showInsightAlerts(record)));
     }
     byId("title").textContent = record?.name || plugin.label;
     document.title = byId("title").textContent + " · Hogflare";

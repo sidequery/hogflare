@@ -23,6 +23,7 @@ test("author, explore and reopen a project insight", async () => {
     let degraded = false;
     let readinessChecks = 0;
     let apiEnabled = false;
+    let alertRule;
     let finishMarkerRequest;
     const firstMarkerRequest = new Promise(resolve => { finishMarkerRequest = resolve; });
     const marker = {id:"flag-2", kind:"rollback", label:"Flag rollback · r2", flags:["checkout"], at:"2026-05-12T03:00:00Z"};
@@ -65,6 +66,28 @@ test("author, explore and reopen a project insight", async () => {
         }
         if (route.request().method() === "DELETE") apiEnabled = false;
         return route.fulfill({json:{enabled:apiEnabled}});
+      }
+      if (url.pathname === "/analytics/api/insights/demo-insight/alerts/test") {
+        expect(route.request().postDataJSON()).toEqual({name:"Adoption dropped", period:"hour", operator:"decrease_percent", threshold:25, enabled:true});
+        return route.fulfill({json:{state:"breached", window:{start:"2026-05-12T03:00:00Z", end:"2026-05-12T04:00:00Z"}, value:-50, previous:8, current:4}});
+      }
+      if (url.pathname === "/analytics/api/insights/demo-insight/alerts") {
+        if (route.request().method() === "POST") {
+          alertRule = {id:"demo-alert", revision:1, spec:route.request().postDataJSON()};
+          return route.fulfill({status:201,json:alertRule});
+        }
+        return route.fulfill({json:{supported:true, webhook_configured:true, rules:alertRule ? [alertRule] : []}});
+      }
+      if (url.pathname === "/analytics/api/insights/demo-insight/alerts/demo-alert") {
+        const input = route.request().postDataJSON();
+        expect(input.revision).toBe(alertRule.revision);
+        if (route.request().method() === "PUT") {
+          alertRule = {...alertRule, revision:2, spec:input.spec};
+          return route.fulfill({json:alertRule});
+        }
+        expect(route.request().method()).toBe("DELETE");
+        alertRule = undefined;
+        return route.fulfill({json:{deleted:true}});
       }
       if (url.pathname === "/analytics/api/readiness") {
         readinessChecks += 1;
@@ -172,6 +195,37 @@ test("author, explore and reopen a project insight", async () => {
     await page.reload();
     await page.getByRole("button", {name:"Workspace Created · Unique people"}).waitFor();
     expect(await page.locator("#activeTitle").innerText()).toBe("Paid workspace adoption");
+    await page.getByRole("button", {name:"Alerts", exact:true}).click();
+    const alerts = page.getByRole("dialog", {name:"Insight alerts"});
+    await alerts.getByRole("button", {name:"New alert"}).click();
+    await alerts.getByLabel("Alert name").fill("Adoption dropped");
+    await alerts.getByLabel("Completed UTC period").selectOption("hour");
+    await alerts.getByLabel("Condition").selectOption("decrease_percent");
+    await alerts.getByLabel("Threshold").fill("25");
+    await alerts.getByRole("button", {name:"Test condition"}).click();
+    await alerts.getByText(/Breached · -50% change.*8 → 4.*UTC/).waitFor();
+    expect(alertRule).toBeUndefined();
+    await alerts.getByRole("button", {name:"Save alert"}).click();
+    await alerts.getByText("Adoption dropped", {exact:true}).waitFor();
+    await alerts.getByRole("button", {name:"Edit"}).click();
+    await alerts.getByLabel("Send notifications").uncheck();
+    await alerts.getByRole("button", {name:"Save alert"}).click();
+    await alerts.getByText(/Paused · Hourly/).waitFor();
+    await alerts.getByRole("button", {name:"Delete", exact:true}).click();
+    await alerts.getByRole("button", {name:"Delete alert"}).click();
+    await alerts.getByText("Alert deleted.").waitFor();
+    expect(alertRule).toBeUndefined();
+    await alerts.getByRole("button", {name:"Close"}).click();
+
+    saved.query.date_preset = "7d";
+    await page.goto("http://hogflare.test/analytics?insight=demo-insight&date_from=2026-05-11T10:00:00Z&date_to=2026-05-11T11:00:00Z");
+    await page.getByRole("button", {name:"Workspace Created · Unique people"}).waitFor();
+    await page.waitForSelector(".chart-overview[aria-busy=false]");
+    const linked = requests.findLast(request => request.panel === "series");
+    expect(linked.date_from).toBe("2026-05-11T10:00:00.000Z");
+    expect(linked.date_to).toBe("2026-05-11T11:00:00.000Z");
+    expect(new URL(page.url()).searchParams.get("insight")).toBe("demo-insight");
+    expect(new URL(page.url()).searchParams.get("date_to")).toBe("2026-05-11T11:00:00Z");
     await page.getByLabel("Date range", {exact:true}).last().click();
     await page.getByRole("button", {name:"Past 7d", exact:true}).click();
     await page.waitForSelector(".chart-overview[aria-busy=false]");

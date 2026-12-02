@@ -21,9 +21,15 @@ impl Default for InsightStore {
 }
 
 impl InsightStore {
+    #[cfg(test)]
+    pub(super) fn for_test(path: &Path) -> Self {
+        Self(path.to_owned())
+    }
+
     pub(super) async fn execute(&self, project: &str, operation: Operation) -> io::Result<Output> {
         let dir = self.0.join(hex::encode(Sha256::digest(project.as_bytes())));
         tokio::task::spawn_blocking(move || match operation {
+            Operation::Alert(action) => alert(&dir, action).map(Output::Alert),
             Operation::Dashboard(action) => {
                 dashboard(&dir.join("dashboards"), action).map(Output::Dashboard)
             }
@@ -92,6 +98,38 @@ impl InsightStore {
         })
         .await?
     }
+}
+
+fn alert(dir: &Path, action: super::alerts::Action) -> io::Result<super::alerts::Reply> {
+    use super::alerts::{Action, Book, Reply};
+
+    if matches!(action, Action::Claim { .. }) && !dir.join("alerts.json").try_exists()? {
+        return Ok(Reply::Done);
+    }
+    fs::create_dir_all(dir)?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(".alerts-lock"))?;
+    lock.lock()?;
+    let path = dir.join("alerts.json");
+    let mut book = match fs::File::open(&path) {
+        Ok(file) => serde_json::from_reader(file)?,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Book::default(),
+        Err(err) => return Err(err),
+    };
+    let (reply, changed) = book.apply(action);
+    if changed {
+        // The same interprocess lock protects the staging file and atomic replacement.
+        let tmp = dir.join(".alerts-pending");
+        let mut file = fs::File::create(&tmp)?;
+        serde_json::to_writer(&mut file, &book)?;
+        file.sync_all()?;
+        fs::rename(tmp, path)?;
+        fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(reply)
 }
 
 fn dashboard(

@@ -11,10 +11,18 @@ CLOUDFLARE_PIPELINE_TIMEOUT_SECS = "10"
 # HOGFLARE_QUERY_URL = "https://query.example.com"
 # POSTHOG_SESSION_RECORDING_ENDPOINT = "/s/"
 # Store HOGFLARE_QUERY_TOKEN and HOGFLARE_REVIEWER_PASSWORD as Worker secrets.
+# Optional saved insight alerts. Store HOGFLARE_ALERT_WEBHOOK_SECRET as a Worker secret.
+# HOGFLARE_ALERT_WEBHOOK_URL = "https://notifications.example.com/hogflare"
+# HOGFLARE_ALERT_PUBLIC_URL = "https://hogflare.example.com"
+# HOGFLARE_ALERT_SOURCE_MAX_AGE_MINUTES = "60"
+# HOGFLARE_ALERT_SETTLE_MINUTES = "10"
 # Optional replay UI Iceberg query config. Store HOGFLARE_REPLAY_R2_SQL_TOKEN as a secret.
 # HOGFLARE_REPLAY_ACCOUNT_ID = "<cloudflare-account-id>"
 # HOGFLARE_REPLAY_BUCKET = "<r2-bucket-name>"
 # HOGFLARE_REPLAY_EVENTS_TABLE = "default.hogflare_events"
+
+[triggers]
+crons = ["*/5 * * * *"]
 
 [[durable_objects.bindings]]
 name = "PERSONS"

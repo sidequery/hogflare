@@ -141,7 +141,18 @@ function replaceInsightUrl(params) {
   if (openedInsight && params.toString() !== openedInsight.signature) {
     openedInsight = null;
   }
-  replaceUrl(analyticsPath, openedInsight ? new URLSearchParams({ insight: openedInsight.id }) : params);
+  replaceUrl(analyticsPath, openedInsight ? savedInsightParams(openedInsight) : params);
+}
+
+function savedInsightParams(saved) {
+  return new URLSearchParams({insight: saved.id, ...saved.dateOverride});
+}
+
+function savedInsightDateOverride(params) {
+  const date_from = params.get("date_from");
+  const date_to = params.get("date_to");
+  if (!date_from || !date_to || !(Date.parse(date_from) < Date.parse(date_to))) return null;
+  return {date_from, date_to};
 }
 
 function showInsightEditor() {
@@ -280,7 +291,11 @@ async function showSavedInsights() {
         link.textContent = saved.name;
         const row = document.createElement("div");
         row.className = "insight-list-row";
-        row.append(link, insightButton("API access", () => showInsightAccess(saved)));
+        const actions = document.createElement("span");
+        actions.className = "insight-alert-actions";
+        if (saved.query?.kind !== "retention") actions.append(insightButton("Alerts", () => showInsightAlerts(saved)));
+        actions.append(insightButton("API access", () => showInsightAccess(saved)));
+        row.append(link, actions);
         list.append(row);
       }
       cursor = page.next_cursor;
@@ -295,6 +310,197 @@ async function showSavedInsights() {
     }
   }
   await load();
+}
+
+const insightAlertOperators = {
+  above: "Above",
+  below: "Below",
+  increase_percent: "Increases by at least (%)",
+  decrease_percent: "Decreases by at least (%)",
+};
+
+function insightAlertReading(observation, operator, funnel) {
+  if (!observation) return "Waiting for the first evaluation";
+  const format = new Intl.NumberFormat(undefined, {maximumSignificantDigits: 8});
+  const time = (value) => value.replace("T", " ").slice(0, 16);
+  const window = `${time(observation.window.start)} to ${time(observation.window.end)} UTC`;
+  const states = {
+    clear: "Clear", breached: "Breached", stale_source: "Warehouse data is stale",
+    source_unavailable: "Warehouse query unavailable", value_unavailable: "No comparable value for this period",
+  };
+  const unit = operator.endsWith("_percent") ? "% change" : funnel ? "% conversion" : "";
+  const value = observation.value == null ? "" : ` · ${format.format(observation.value)}${unit}`;
+  const previous = observation.previous == null || observation.current == null
+    ? "" : ` (${format.format(observation.previous)} → ${format.format(observation.current)})`;
+  return `${states[observation.state]}${value}${previous} · ${window}`;
+}
+
+function insightAlertSelect(form, caption, options, value) {
+  const label = document.createElement("label");
+  label.textContent = caption;
+  const select = document.createElement("select");
+  for (const [key, title] of Object.entries(options)) select.add(new Option(title, key));
+  select.value = value;
+  label.append(select);
+  form.append(label);
+  return select;
+}
+
+async function showInsightAlerts(saved) {
+  const { body, status, signal } = insightDialog("Insight alerts");
+  const path = "/analytics/api/insights/" + encodeURIComponent(saved.id) + "/alerts";
+  const funnel = saved.query?.kind === "funnel";
+  const title = document.createElement("p");
+  title.textContent = saved.name;
+  const content = document.createElement("div");
+  content.className = "insight-results";
+  body.append(title, content);
+  let webhookConfigured = false;
+
+  const request = (suffix, method, payload) => requestJson(path + suffix, null, {
+    signal, method,
+    ...(payload && { headers: {"content-type": "application/json"}, body: JSON.stringify(payload) }),
+  });
+
+  async function showList(message = "") {
+    content.replaceChildren();
+    status.textContent = "Loading alerts…";
+    try {
+      const {supported, webhook_configured, rules} = await request("", "GET");
+      if (signal.aborted) return;
+      webhookConfigured = webhook_configured;
+      status.textContent = message;
+      if (!supported) {
+        status.textContent = "Alerts are unavailable for this insight type.";
+        return;
+      }
+      if (!webhookConfigured) {
+        const missing = document.createElement("p");
+        missing.textContent = "Configure the deployment webhook to send notifications.";
+        content.append(missing);
+      }
+      const actions = document.createElement("div");
+      actions.className = "insight-alert-actions";
+      actions.append(insightButton("New alert", () => showEditor()), insightButton("Refresh alerts", () => showList()));
+      content.append(actions);
+      if (!rules.length) status.textContent = message || "This insight has no alerts.";
+      for (const rule of rules) content.append(showRule(rule));
+    } catch (error) {
+      if (signal.aborted) return;
+      status.textContent = error.message;
+      content.append(insightButton("Retry", () => showList()));
+    }
+  }
+
+  function showRule(rule) {
+    const entry = document.createElement("section");
+    entry.className = "insight-alert-rule";
+    const title = document.createElement("strong");
+    title.textContent = rule.spec.name;
+    const condition = document.createElement("p");
+    condition.textContent = `${rule.spec.enabled ? "Enabled" : "Paused"} · ${rule.spec.period === "hour" ? "Hourly" : "Daily"} · ${insightAlertOperators[rule.spec.operator]} ${rule.spec.threshold}`;
+    const reading = document.createElement("p");
+    reading.textContent = insightAlertReading(rule.observation, rule.spec.operator, funnel);
+    const actions = document.createElement("div");
+    actions.className = "insight-alert-actions";
+    const edit = insightButton("Edit", () => showEditor(rule));
+    const remove = insightButton("Delete", () => {
+      const confirm = insightButton("Delete alert", async () => {
+        confirm.disabled = true;
+        try {
+          await request("/" + rule.id, "DELETE", {revision: rule.revision});
+          if (!signal.aborted) await showList("Alert deleted.");
+        } catch (error) {
+          if (!signal.aborted) {
+            status.textContent = error.message;
+            confirm.disabled = false;
+          }
+        }
+      });
+      actions.replaceChildren(confirm, insightButton("Cancel", () => actions.replaceChildren(edit, remove)));
+      confirm.focus();
+    });
+    actions.append(edit, remove);
+    entry.append(title, condition, reading);
+    if (rule.pending_deliveries) {
+      const delivery = document.createElement("p");
+      delivery.textContent = `${rule.pending_deliveries} notification${rule.pending_deliveries === 1 ? "" : "s"} pending` +
+        (rule.retry_at ? ` · Retry after ${new Date(rule.retry_at).toLocaleString()}` : "");
+      entry.append(delivery);
+    } else if (rule.last_delivered_at) {
+      const delivery = document.createElement("p");
+      delivery.textContent = `Last sent ${new Date(rule.last_delivered_at).toLocaleString()}`;
+      entry.append(delivery);
+    }
+    entry.append(actions);
+    return entry;
+  }
+
+  function showEditor(rule) {
+    const spec = rule?.spec;
+    const form = document.createElement("form");
+    const name = insightTextField(form, "Alert name", "name", spec?.name || "");
+    name.required = true;
+    name.maxLength = 120;
+    const period = insightAlertSelect(form, "Completed UTC period", {hour:"Hour", day:"Day"}, spec?.period || "day");
+    const operator = insightAlertSelect(form, "Condition", insightAlertOperators, spec?.operator || "below");
+    const threshold = insightTextField(form, funnel ? "Threshold (%)" : "Threshold", "threshold", spec?.threshold ?? "");
+    threshold.type = "number";
+    threshold.step = "any";
+    threshold.required = true;
+    const enabled = document.createElement("input");
+    enabled.type = "checkbox";
+    enabled.checked = spec?.enabled ?? webhookConfigured;
+    const enableLabel = document.createElement("label");
+    enableLabel.className = "insight-toggle";
+    enableLabel.append(enabled, "Send notifications");
+    form.append(enableLabel);
+    const reading = document.createElement("p");
+    reading.setAttribute("role", "status");
+    const actions = document.createElement("div");
+    actions.className = "insight-alert-actions";
+    form.append(actions, reading);
+    const save = insightSubmit(actions, "Save alert");
+    const test = insightButton("Test condition", () => run(true));
+    const cancel = insightButton("Back to alerts", () => showList());
+    actions.append(test, cancel);
+    status.textContent = webhookConfigured ? "" : "Configure the deployment webhook to enable notifications.";
+    content.replaceChildren(form);
+    name.focus();
+
+    function syncForm() {
+      threshold.setCustomValidity(operator.value.endsWith("_percent") && threshold.valueAsNumber <= 0
+        ? "Use a positive percentage." : "");
+      save.disabled = enabled.checked && !webhookConfigured;
+    }
+    syncForm();
+    form.addEventListener("input", () => { reading.textContent = ""; syncForm(); });
+    form.addEventListener("submit", (event) => { event.preventDefault(); run(false); });
+
+    async function run(preview) {
+      if (!form.reportValidity()) return;
+      const draft = {name:name.value, period:period.value, operator:operator.value, threshold:threshold.valueAsNumber, enabled:enabled.checked};
+      for (const control of form.elements) control.disabled = true;
+      reading.textContent = preview ? "Testing the condition…" : "Saving alert…";
+      try {
+        if (preview) {
+          const observation = await request("/test", "POST", draft);
+          if (!signal.aborted) reading.textContent = insightAlertReading(observation, draft.operator, funnel);
+          return;
+        }
+        if (rule) await request("/" + rule.id, "PUT", {revision:rule.revision, spec:draft});
+        else await request("", "POST", draft);
+        if (!signal.aborted) await showList("Alert saved.");
+      } catch (error) {
+        if (!signal.aborted) reading.textContent = error.message;
+      } finally {
+        for (const control of form.elements) control.disabled = false;
+        syncForm();
+      }
+    }
+  }
+
+  await showList();
 }
 
 async function showInsightAccess(saved) {

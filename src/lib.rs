@@ -81,6 +81,7 @@ use tower_service::Service;
 pub(crate) struct AppState {
     pub(crate) reviewer: reviewer::ReviewerAccess,
     pub(crate) insights: insights::InsightStore,
+    pub(crate) alerts: insights::alerts::Settings,
     pub(crate) flag_control: flag_control::FlagControl,
     pub(crate) import_token: Option<String>,
     #[cfg(target_arch = "wasm32")]
@@ -253,6 +254,7 @@ pub async fn run_with_config(config: Config) -> Result<(), RunError> {
     state.ingest_project_token = config.posthog_project_api_key.clone();
     state.reviewer = config.reviewer;
     state.import_token = config.import_token;
+    state.alerts = insights::alerts::native_settings();
     let flags_dir = std::env::var_os("HOGFLARE_FLAGS_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| ".wrangler/state/flags".into());
@@ -358,6 +360,7 @@ pub async fn fetch(
     state.reviewer = config.reviewer;
     state.import_token = config.import_token;
     state.insights = insights::InsightStore::from_env(&env);
+    state.alerts = insights::alerts::worker_settings(&env);
     state.lifecycle = lifecycle::LiveStore::from_env(&env).map(Arc::new);
     state.flag_control = flag_control::FlagControl::worker(
         &env,
@@ -365,6 +368,34 @@ pub async fn fetch(
     );
     let mut router = router(state);
     Ok(router.call(req).await?)
+}
+
+#[cfg(target_arch = "wasm32")]
+#[event(scheduled)]
+pub async fn scheduled(_event: worker::ScheduledEvent, env: Env, _ctx: worker::ScheduleContext) {
+    let settings = insights::alerts::worker_settings(&env);
+    if !settings.configured() {
+        return;
+    }
+    let config = match Config::from_worker_env(&env) {
+        Ok(config) => config,
+        Err(err) => {
+            error!(error = %err, "could not load the insight alert scheduler configuration");
+            return;
+        }
+    };
+    let Some(project) = config.reviewer.project() else {
+        return;
+    };
+    insights::alerts::Schedule {
+        store: insights::InsightStore::from_env(&env),
+        project: project.to_owned(),
+        team_id: config.posthog_team_id,
+        analytics: config.analytics.map(ProductAnalyticsClient::new).map(Arc::new),
+        settings,
+    }
+    .scheduled()
+    .await;
 }
 
 pub fn build_router(pipeline: Arc<PipelineClient>) -> Router {
@@ -633,6 +664,7 @@ fn router(state: AppState) -> Router {
         .merge(insights::routes())
         .merge(insights::behavioral::routes())
         .merge(insights::access::management())
+        .merge(insights::alerts::routes())
         .merge(flag_control::routes())
         .merge(issues::routes())
         .merge(ai_activity::routes())
@@ -734,6 +766,7 @@ fn build_state(
         reviewer: reviewer::ReviewerAccess::Disabled,
         ingest_project_token: None,
         insights: insights::InsightStore::default(),
+        alerts: insights::alerts::Settings::default(),
         flag_control: flag_control::FlagControl::default(),
         import_token: None,
         #[cfg(target_arch = "wasm32")]
@@ -756,9 +789,27 @@ fn build_state(
 
 #[cfg(not(target_arch = "wasm32"))]
 async fn serve_with_state(listener: TcpListener, state: AppState) -> Result<(), RunError> {
-    axum::serve(listener, router(state).into_make_service())
-        .await
-        .map_err(|err| RunError::Serve(err.to_string()))
+    let schedule = state
+        .reviewer
+        .project()
+        .filter(|_| state.alerts.configured())
+        .map(|project| insights::alerts::Schedule {
+            store: state.insights.clone(),
+            project: project.to_owned(),
+            team_id: state.posthog_team_id,
+            analytics: state.analytics.clone(),
+            settings: state.alerts.clone(),
+        });
+    let serve = axum::serve(listener, router(state).into_make_service());
+    let result = if let Some(schedule) = schedule {
+        tokio::select! {
+            result = serve => result,
+            () = schedule.poll() => Ok(()),
+        }
+    } else {
+        serve.await
+    };
+    result.map_err(|err| RunError::Serve(err.to_string()))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

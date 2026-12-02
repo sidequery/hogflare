@@ -719,6 +719,20 @@ class SidemanticAnalytics:
             from issue_sourcemaps import upload_query
 
             return upload_query({**query, "api_key": self.config.project})
+        if operation == "insight_alert_source":
+            as_of = utc_timestamp(query.get("as_of"))
+            if as_of is None:
+                raise ValueError("The alert source query requires as_of")
+            team = query.get("team_id")
+            if team is not None and type(team) is not int:
+                raise ValueError("Invalid alert source team")
+            latest = self.layer.adapter.raw_connection.execute(
+                "select max(created_at) from project_events where created_at <= ? and (? is null or team_id = ?)",
+                [as_of, team, team],
+            ).fetchone()[0]
+            return {"latest_ingested_at": latest.replace(tzinfo=timezone.utc).isoformat() if latest else None}
+        if operation == "insight_alert_value":
+            return self._alert_value(query)
         if operation not in (None, "charts"):
             raise ValueError("unknown analytics operation")
         # Rollups always materialize from the full scoped models, never a previous interactive query.
@@ -781,6 +795,26 @@ class SidemanticAnalytics:
                     for row in response["series"]:
                         row["previous_value"] = lookup.get(row["bucket"], 0)
         return response
+
+    def _alert_value(self, query: dict[str, Any]) -> dict[str, Any]:
+        start = utc_timestamp(query.get("date_from"))
+        end = utc_timestamp(query.get("date_to"))
+        if start is None or end is None or start >= end:
+            raise ValueError("The alert value query requires an ordered, bounded window")
+        metric = metric_def(query.get("metric"))
+        self._configure_sources(query)
+        # Compare against the same warehouse as the ingestion freshness check. A cached
+        # rollup may still omit recent events after the warehouse has caught up.
+        self.dynamic_source = True
+        row = self._one(
+            metrics=[metric["ref"]],
+            filters=self._filters_for(metric["model"], query),
+            skip_default_time_dimensions=True,
+        )
+        value = row.get(metric["metric"])
+        if value is None and metric["ref"] != "sessions.average_session_seconds":
+            value = 0
+        return {"value": value}
 
     def _configure_sources(self, query: dict[str, Any], offset: timedelta = timedelta()) -> None:
         from sqlctx.sql.generator import SQLGenerator

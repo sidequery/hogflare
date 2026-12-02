@@ -13,6 +13,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 pub(crate) mod access;
+pub(crate) mod alerts;
 pub(crate) mod behavioral;
 mod dashboards;
 #[cfg(target_arch = "wasm32")]
@@ -102,6 +103,7 @@ impl Page {
 
 #[derive(Deserialize, Serialize)]
 enum Operation {
+    Alert(alerts::Action),
     Dashboard(dashboards::Action),
     Save(SavedInsight),
     Open(String),
@@ -119,6 +121,7 @@ enum Operation {
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 enum Output {
+    Alert(alerts::Reply),
     Dashboard(dashboards::ResultBody),
     One(SavedInsight),
     Page(Page),

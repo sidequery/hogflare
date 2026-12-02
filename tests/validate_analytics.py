@@ -110,6 +110,27 @@ class AnalyticsTests(unittest.TestCase):
         cls.env.stop()
         cls.temp.cleanup()
 
+    def test_alert_values_use_exact_filtered_scalar_and_independent_source(self):
+        as_of = "2025-02-01T20:00:00Z"
+        result = self.runner.run({"operation": "insight_alert_source", "api_key": "a", "as_of": as_of})
+        self.assertEqual(result["latest_ingested_at"], "2025-02-01T18:00:00+00:00")
+        self.assertEqual(self.runner.run({"operation": "insight_alert_source", "as_of": as_of, "team_id": 1}), result)
+        self.assertIsNone(self.runner.run({"operation": "insight_alert_source", "as_of": as_of, "team_id": 2})["latest_ingested_at"])
+        self.assertIsNone(self.runner.run({"operation": "insight_alert_source", "as_of": "2020-01-01"})["latest_ingested_at"])
+        with self.assertRaisesRegex(ValueError, "query project"):
+            self.runner.run({"operation": "insight_alert_source", "api_key": "b", "as_of": as_of})
+
+        value = {
+            "operation": "insight_alert_value", "api_key": "a", "metric": "events.unique_users",
+            "date_from": "2025-01-01", "date_to": "2025-01-05", "property_key": "pricing.tier",
+            "property_value": "pro", "granularity": "day",
+        }
+        self.assertEqual(self.runner.run(value), {"value": 1})
+        self.assertEqual(self.runner.run({**value, "event_name": "missing"}), {"value": 0})
+        self.assertEqual(self.runner.run({**value, "metric": "sessions.average_session_seconds", "event_name": "missing"}), {"value": None})
+        with self.assertRaisesRegex(ValueError, "ordered, bounded window"):
+            self.runner.run({**value, "date_from": None})
+
     def charts(self, **opts):
         return self.runner.run(dict(date_from="2025-01-02T00:00:00Z", date_to="2025-01-05T00:00:00Z", **opts))
 
