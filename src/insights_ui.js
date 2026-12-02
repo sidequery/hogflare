@@ -15,6 +15,46 @@ async function requestJson(path, params, options = {}) {
 let openedInsight = null;
 let insightRelativePreset = "";
 
+const insightKinds = {
+  trend: {label: "Trends", path: "/analytics"},
+  funnel: {label: "Funnels", path: "/analytics/funnels", script: "/static/product-funnels.js"},
+};
+window.behavioralInsights = {};
+const insightModules = new Map();
+
+function insightKindPicker(current) {
+  const picker = document.createElement("select");
+  picker.setAttribute("aria-label", "Insight type");
+  for (const [key, {label}] of Object.entries(insightKinds)) picker.add(new Option(label, key));
+  picker.value = current;
+  picker.addEventListener("change", () => location.assign(insightKinds[picker.value].path));
+  return picker;
+}
+
+function insightModule(kind) {
+  if (!Object.hasOwn(insightKinds, kind) || !insightKinds[kind].script) throw new Error("Unknown insight type.");
+  if (!insightModules.has(kind)) {
+    insightModules.set(kind, new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = insightKinds[kind].script;
+      script.onload = () => resolve(window.behavioralInsights[kind]);
+      script.onerror = () => {
+        insightModules.delete(kind);
+        reject(new Error("Could not load the insight editor."));
+      };
+      document.head.append(script);
+    }));
+  }
+  return insightModules.get(kind);
+}
+
+function queryBehavioralInsight(kind, definition, bounds, selection, signal) {
+  return requestJson("/analytics/api/behavioral-insights", null, {
+    method:"POST", headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({kind, definition, ...bounds, selection}), signal,
+  });
+}
+
 function insightField(name) {
   return els.filters.elements.namedItem(name)?.value.trim() || "";
 }
@@ -235,7 +275,7 @@ async function showSavedInsights() {
       const page = await requestJson("/analytics/api/insights", params, {signal});
       for (const saved of page.insights) {
         const link = document.createElement("a");
-        link.href = "/analytics?" + new URLSearchParams({ insight: saved.id });
+        link.href = (insightKinds[saved.query?.kind]?.path || "/analytics") + "?" + new URLSearchParams({ insight: saved.id });
         link.textContent = saved.name;
         const row = document.createElement("div");
         row.className = "insight-list-row";

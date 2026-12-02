@@ -76,6 +76,7 @@ jobs:
       - name: Verify warehouse models, issue grouping, and source maps
         run: |
           "$HOGFLARE_ANALYTICS_PYTHON" tests/validate_analytics.py
+          "$HOGFLARE_ANALYTICS_PYTHON" tests/validate_product_funnels.py
           "$HOGFLARE_ANALYTICS_PYTHON" tests/validate_ai_activity.py
           "$HOGFLARE_ANALYTICS_PYTHON" tests/validate_error_models.py
           "$HOGFLARE_ANALYTICS_PYTHON" tests/validate_release_impact.py

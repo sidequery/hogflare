@@ -2,6 +2,7 @@
 const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
 const path = require("node:path");
+const qualifySavedAnalysis = require("./qualify_saved_analysis");
 
 async function qualify() {
   const host = process.env.HOGFLARE_HOST;
@@ -99,7 +100,10 @@ async function qualify() {
     await recording.click();
     await page.locator("#player iframe").waitFor({state:"attached"});
     await page.waitForFunction(expected => Number(new URLSearchParams(location.search).get("at_ms")) === expected, expectedAnchor);
-    return { saved_insight: insightId, dashboard: dashboardId, ordered_tiles: 3, contributor: "matched", replay_anchor_ms: expectedAnchor };
+    const funnel = await qualifySavedAnalysis(page, host, "Qualification funnel", "funnel", {
+      steps:[{event:eventName},{event:"$pageview"}], window_hours:24, granularity:"day",
+    });
+    return { saved_insight: insightId, dashboard: dashboardId, ordered_tiles: 3, contributor: "matched", replay_anchor_ms: expectedAnchor, funnel };
   } finally {
     await browser.close();
   }

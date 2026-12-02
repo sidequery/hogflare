@@ -77,7 +77,7 @@ async fn query(State(service): State<Service>, Json(mut query): Json<Value>) -> 
     if let Some(operation) = fields.get("operation") {
         if !matches!(
             operation.as_str(),
-            Some("issues" | "sourcemap_upload" | "ai_activity" | "releases")
+            Some("issues" | "sourcemap_upload" | "ai_activity" | "releases" | "product_funnel")
         ) {
             return StatusCode::BAD_REQUEST.into_response();
         }

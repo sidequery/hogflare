@@ -13,6 +13,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 pub(crate) mod access;
+pub(crate) mod behavioral;
 mod dashboards;
 #[cfg(target_arch = "wasm32")]
 mod durable;
@@ -35,6 +36,7 @@ pub(crate) fn routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
     InsightStore: FromRef<S>,
+    behavioral::Warehouse: FromRef<S>,
 {
     Router::new()
         .merge(dashboards::routes())
@@ -142,8 +144,9 @@ fn parse_id(id: &str) -> Option<String> {
 #[cfg_attr(target_arch = "wasm32", worker::send)]
 async fn create(
     State(store): State<InsightStore>,
+    State(warehouse): State<behavioral::Warehouse>,
     Query(scope): Query<Scope>,
-    Json(body): Json<NewInsight>,
+    Json(mut body): Json<NewInsight>,
 ) -> Response {
     let name = body.name.trim();
     if name.is_empty() || name.chars().count() > 120 {
@@ -152,7 +155,15 @@ async fn create(
             "Use a name between 1 and 120 characters.",
         );
     }
-    if body
+    let kind = if body.query.contains_key("kind") {
+        if scope.api_key.trim().is_empty() {
+            return error(StatusCode::BAD_REQUEST, "A project is required.");
+        }
+        match behavioral::validate_saved(&warehouse, &scope.api_key, &mut body.query).await {
+            Ok(kind) => Some(kind),
+            Err(response) => return response,
+        }
+    } else if body
         .query
         .keys()
         .any(|key| !QUERY_FIELDS.contains(&key.as_str()))
@@ -161,7 +172,9 @@ async fn create(
             StatusCode::BAD_REQUEST,
             "The insight contains an unsupported query field.",
         );
-    }
+    } else {
+        None
+    };
     let now = Utc::now();
     let mut random = [0; 10];
     if getrandom::getrandom(&mut random).is_err() {
@@ -175,7 +188,10 @@ async fn create(
         .into_uuid()
         .to_string();
     let record = SavedInsight {
-        url: format!("/analytics?insight={id}"),
+        url: format!(
+            "{}?insight={id}",
+            kind.map_or("/analytics", |kind| kind.path())
+        ),
         id,
         name: name.to_string(),
         query: body.query,
