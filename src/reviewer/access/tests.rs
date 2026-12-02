@@ -127,6 +127,10 @@ async fn admin_router_enforces_access_and_roles() {
         "/cdn-cgi/access/certs",
         axum::routing::get(|| async move { axum::Json(jwks) }),
     );
+    let certs = certs.route(
+        "/internal/query",
+        axum::routing::post(|query: axum::Json<Value>| async { query }),
+    );
     let certs_server =
         tokio::spawn(async move { axum::serve(certs_listener, certs).await.unwrap() });
     let mut policy = configure();
@@ -158,6 +162,14 @@ async fn admin_router_enforces_access_and_roles() {
         policy,
     };
     state.insights = crate::insights::InsightStore::for_test(temp.path());
+    state.analytics = Some(Arc::new(
+        crate::product_analytics::ProductAnalyticsClient::new(
+            crate::product_analytics::ProductAnalyticsConfig::Remote {
+                endpoint: format!("{issuer}/internal/query").parse().unwrap(),
+                token: "test-warehouse".into(),
+            },
+        ),
+    ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(crate::serve_with_state(listener, state));
@@ -281,6 +293,7 @@ async fn admin_router_enforces_access_and_roles() {
     );
     for (method, path) in [
         (Method::POST, "/analytics/api/insights"),
+        (Method::POST, "/analytics/api/cohorts"),
         (Method::PUT, "/feature-flags/api/config"),
         (Method::POST, "/experiments/api/definitions"),
         (Method::POST, "/internal/import/identity"),
@@ -311,6 +324,43 @@ async fn admin_router_enforces_access_and_roles() {
     let mut publisher = claims.clone();
     publisher["email"] = json!("Publisher@example.org");
     let publisher = sign(&keypath, &publisher);
+    let source = json!({
+        "definition": {"steps": [{"event":"opened"},{"event":"paid"}]},
+        "step": 2, "cohort": "dropped", "date_from": "2026-11-01",
+        "date_to": "2026-11-20", "as_of": "2026-12-01T00:00:00Z"
+    });
+    let cohort_path = "/analytics/api/cohorts";
+    let saved = request(Method::POST, cohort_path)
+        .header(header, &publisher)
+        .json(&json!({"name":"Dropped before payment","source":source}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), StatusCode::CREATED);
+    let saved = saved.json::<Value>().await.unwrap();
+    let id = saved["cohort"]["id"].as_str().unwrap();
+    let list = request(Method::GET, cohort_path)
+        .header(header, &viewer)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(list["cohorts"][0]["id"], id);
+    let recordings = request(Method::GET, &format!("{cohort_path}/{id}/recordings"))
+        .header(header, &viewer)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(recordings["source"], source);
+    let retention = request(Method::POST, "/analytics/api/behavioral-insights").header(header, &viewer)
+        .json(&json!({"kind":"retention","definition":{"cohort_id":id},"date_from":"2026-11-01","date_to":"2026-12-01"}))
+        .send().await.unwrap().json::<Value>().await.unwrap();
+    assert_eq!(retention["cohort_source"], source);
     let draft = json!({"name":"Team dashboard","tiles":[]});
     let board = "/analytics/api/dashboards";
     assert_eq!(
