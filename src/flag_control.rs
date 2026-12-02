@@ -14,6 +14,8 @@ use thiserror::Error;
 
 use crate::{evaluate_with_flag_store, feature_flags::FeatureFlagStore, AppState, DecideRequest};
 
+mod experiments;
+
 #[derive(Clone, Default)]
 pub(crate) enum FlagControl {
     #[default]
@@ -32,6 +34,8 @@ pub(crate) enum FlagControlError {
     Conflict,
     #[error("Flag revision does not exist.")]
     NotFound,
+    #[error("Experiment does not exist.")]
+    ExperimentNotFound,
     #[error("{0}")]
     Invalid(String),
     #[error("Could not access the flag revision store.")]
@@ -43,7 +47,7 @@ impl FlagControlError {
         match self {
             Self::Invalid(_) => StatusCode::BAD_REQUEST,
             Self::ReadOnly | Self::Storage => StatusCode::SERVICE_UNAVAILABLE,
-            Self::NotFound => StatusCode::NOT_FOUND,
+            Self::NotFound | Self::ExperimentNotFound => StatusCode::NOT_FOUND,
             Self::Conflict => StatusCode::CONFLICT,
         }
     }
@@ -86,10 +90,15 @@ struct Record {
     // can be restored even after a later deploy changes the environment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     baseline: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    experiments: Vec<experiments::Experiment>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    experiment_only: bool,
 }
 
 #[derive(Deserialize, Serialize)]
 enum Operation {
+    Snapshot,
     Read {
         revision: Option<u32>,
     },
@@ -109,6 +118,7 @@ enum Operation {
 trait RevisionStore {
     fn latest_version(&self) -> Result<u32, FlagControlError>;
     fn read(&self, revision: u32) -> Result<Option<Record>, FlagControlError>;
+    fn read_revision(&self, revision: u32) -> Result<Option<Revision>, FlagControlError>;
     fn insert(&self, record: &Record) -> Result<(), FlagControlError>;
 }
 
@@ -118,6 +128,10 @@ fn history_item(entry: &Revision) -> Value {
 
 fn execute(store: &impl RevisionStore, operation: Operation) -> Result<Value, FlagControlError> {
     match operation {
+        Operation::Snapshot => {
+            let latest = store.latest_version()?;
+            Ok(json!(store.read(latest)?))
+        }
         Operation::Markers { start, end } => {
             let mut markers = Vec::new();
             let latest = store.latest_version()?;
@@ -126,14 +140,14 @@ fn execute(store: &impl RevisionStore, operation: Operation) -> Result<Value, Fl
             let mut high = latest;
             while low < high {
                 let mid = low + (high - low).div_ceil(2);
-                let entry = store.read(mid)?.ok_or(FlagControlError::Storage)?;
-                if entry.revision.published_at.is_some_and(|time| time < end) {
+                let entry = store.read_revision(mid)?.ok_or(FlagControlError::Storage)?;
+                if entry.published_at.is_some_and(|time| time < end) {
                     low = mid;
                 } else {
                     high = mid - 1;
                 }
             }
-            for version in (1..=low).rev().take(101) {
+            for version in (1..=low).rev() {
                 let record = store.read(version)?.ok_or(FlagControlError::Storage)?;
                 let time = record
                     .revision
@@ -142,13 +156,17 @@ fn execute(store: &impl RevisionStore, operation: Operation) -> Result<Value, Fl
                 if time < start {
                     break;
                 }
+                // Draft and stop share the atomic control journal but do not
+                // generate a release marker.
+                if record.experiment_only {
+                    continue;
+                }
                 let previous = if version == 1 {
                     record.baseline.unwrap_or(Value::Null)
                 } else {
                     store
-                        .read(version - 1)?
+                        .read_revision(version - 1)?
                         .ok_or(FlagControlError::Storage)?
-                        .revision
                         .configuration
                 };
                 let old = flag_map(&previous);
@@ -164,6 +182,9 @@ fn execute(store: &impl RevisionStore, operation: Operation) -> Result<Value, Fl
                     "publish"
                 };
                 markers.push(json!({"id":format!("flag-{version}"),"kind":kind,"at":time,"label":format!("Flag {kind} · r{version}"),"flags":keys,"revision":version,"restored_from":record.revision.restored_from}));
+                if markers.len() == 101 {
+                    break;
+                }
             }
             Ok(json!(markers))
         }
@@ -183,9 +204,8 @@ fn execute(store: &impl RevisionStore, operation: Operation) -> Result<Value, Fl
             } else {
                 Some(
                     store
-                        .read(revision)?
-                        .ok_or(FlagControlError::NotFound)?
-                        .revision,
+                        .read_revision(revision)?
+                        .ok_or(FlagControlError::NotFound)?,
                 )
             };
             Ok(json!(result))
@@ -210,7 +230,11 @@ fn execute(store: &impl RevisionStore, operation: Operation) -> Result<Value, Fl
                     result.push(history_item(&Revision::baseline(Value::Null)));
                 } else {
                     let entry = store.read(version)?.ok_or(FlagControlError::Storage)?;
-                    result.push(history_item(&entry.revision));
+                    let mut item = history_item(&entry.revision);
+                    if entry.experiment_only {
+                        item["experiment_only"] = json!(true);
+                    }
+                    result.push(item);
                 }
             }
             Ok(json!(result))
@@ -233,11 +257,23 @@ mod files {
     use super::*;
     use std::{
         fs,
-        io::{ErrorKind, Write},
+        io::{BufReader, ErrorKind, Write},
         path::{Path, PathBuf},
     };
 
     pub(super) struct Files(pub PathBuf);
+
+    impl Files {
+        fn load<T: DeserializeOwned>(&self, number: u32) -> Result<Option<T>, FlagControlError> {
+            match fs::File::open(self.0.join(format!("{number}.json"))) {
+                Ok(file) => serde_json::from_reader(BufReader::new(file))
+                    .map(Some)
+                    .map_err(storage_error),
+                Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+                Err(err) => Err(storage_error(err)),
+            }
+        }
+    }
 
     impl RevisionStore for Files {
         fn latest_version(&self) -> Result<u32, FlagControlError> {
@@ -261,13 +297,17 @@ mod files {
         }
 
         fn read(&self, number: u32) -> Result<Option<Record>, FlagControlError> {
-            match fs::File::open(self.0.join(format!("{number}.json"))) {
-                Ok(file) => serde_json::from_reader(file)
-                    .map(Some)
-                    .map_err(storage_error),
-                Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
-                Err(err) => Err(storage_error(err)),
+            self.load(number)
+        }
+
+        fn read_revision(&self, number: u32) -> Result<Option<Revision>, FlagControlError> {
+            #[derive(Deserialize)]
+            struct FlagRecord {
+                revision: Revision,
             }
+            Ok(self
+                .load::<FlagRecord>(number)?
+                .map(|record| record.revision))
         }
 
         fn insert(&self, record: &Record) -> Result<(), FlagControlError> {
@@ -354,7 +394,7 @@ impl FlagControl {
                     revision: Some(1..),
                     ..
                 } => return Err(FlagControlError::NotFound),
-                Operation::Read { .. } => Value::Null,
+                Operation::Read { .. } | Operation::Snapshot => Value::Null,
                 Operation::History { before: Some(0) } => json!([]),
                 Operation::History { .. } => {
                     json!([history_item(&Revision::baseline(Value::Null))])
@@ -402,20 +442,42 @@ impl FlagControl {
     async fn publish(
         &self,
         expected: u32,
-        configuration: Value,
+        mut configuration: Value,
         restored_from: Option<u32>,
         initial: &FeatureFlagStore,
     ) -> Result<Revision, FlagControlError> {
         if restored_from.is_none() {
             validate_draft(&configuration)?;
         }
-        self.append_configuration(
+        let record = self.snapshot(initial).await?;
+        if record.revision.revision != expected {
+            return Err(FlagControlError::Conflict);
+        }
+        experiments::preserve_locked_flags(
+            &record.experiments,
+            &record.revision.configuration,
+            &mut configuration,
+            Utc::now(),
+        )?;
+        self.append(
             expected,
             configuration,
             restored_from,
             initial.configuration(),
+            record.experiments,
+            false,
         )
         .await
+    }
+
+    async fn snapshot(&self, initial: &FeatureFlagStore) -> Result<Record, FlagControlError> {
+        let record: Option<Record> = self.run(Operation::Snapshot).await?;
+        Ok(record.unwrap_or_else(|| Record {
+            revision: Revision::baseline(initial.configuration().clone()),
+            baseline: None,
+            experiments: Vec::new(),
+            experiment_only: false,
+        }))
     }
 
     fn replay_store(&self) -> Self {
@@ -451,17 +513,26 @@ impl FlagControl {
     ) -> Result<u32, FlagControlError> {
         Ok(self
             .replay_store()
-            .append_configuration(expected, json!(settings), None, &Value::Null)
+            .append(
+                expected,
+                json!(settings),
+                None,
+                &Value::Null,
+                Vec::new(),
+                false,
+            )
             .await?
             .revision)
     }
 
-    async fn append_configuration(
+    async fn append(
         &self,
         expected: u32,
         configuration: Value,
         restored_from: Option<u32>,
         baseline: &Value,
+        experiments: Vec<experiments::Experiment>,
+        experiment_only: bool,
     ) -> Result<Revision, FlagControlError> {
         let number = expected.checked_add(1).ok_or(FlagControlError::Conflict)?;
         let record = Record {
@@ -472,6 +543,8 @@ impl FlagControl {
                 restored_from,
             },
             baseline: (expected == 0).then(|| baseline.clone()),
+            experiments,
+            experiment_only,
         };
         self.run(Operation::Append { expected, record }).await
     }
@@ -501,6 +574,7 @@ fn validate_draft(value: &Value) -> Result<FeatureFlagStore, FlagControlError> {
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .merge(experiments::routes())
         .route(
             "/feature-flags",
             get(|| async { Html(crate::ui::reviewer_html(include_str!("flag_control.html"))) }),

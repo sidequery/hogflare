@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Experiments · Hogflare</title>
+<link rel="stylesheet" href="/static/reviewer.css">
+<style>
+.experiments .stack { display:grid; gap:16px }
+.experiments .card { padding:16px; min-width:0 }
+.experiments .card h2 { margin-bottom:6px }
+.experiments .toolbar { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:10px }
+.experiments .section-heading { padding:13px 15px; border-bottom:1px solid var(--edge); background:var(--warm) }
+.experiments .toolbar .action { text-decoration:none; display:inline-flex; align-items:center }
+.experiments .context { display:grid; gap:12px 24px; grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr)) }
+.experiments dd { margin:3px 0 0; overflow-wrap:anywhere }
+.experiments .editor { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px }
+.experiments label.field { min-width:0; display:grid; align-content:start; gap:5px; font-size:13px; font-weight:600 }
+.experiments .field input,.experiments .field select { width:100%; font-weight:400 }
+.experiments fieldset { border:1px solid var(--edge); border-radius:6px; margin:0; padding:10px 12px }
+.experiments fieldset legend { font-weight:600; padding:0 4px }
+.experiments .split-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(125px,100%),1fr)); gap:10px }
+.experiments .split-fields .field { overflow-wrap:anywhere }
+.experiments form .actions { align-items:end }
+.experiments .detail-actions:not(:empty) { margin-top:16px }
+.experiments #quality { display:grid; gap:10px }
+.experiments #quality-list { margin:0; padding-left:20px }
+.experiments #quality-list:empty { display:none }
+.experiments #results .table-scroll { padding-bottom:2px }
+.experiments #results table { min-width:790px }
+.experiments .arm-detail { display:block; margin-top:3px; white-space:nowrap }
+.experiments .compare { padding:10px 14px; color:var(--muted); border-top:1px solid var(--edge); font-size:12px }
+.experiments .compare p { margin-top:6px }
+.experiments #selected-name { overflow-wrap:anywhere }
+.experiments #navigation-back { margin-bottom:14px }
+.experiments .section-heading h2 { margin:0 }
+@media(max-width:540px) {
+  .experiments .editor { grid-template-columns:minmax(0,1fr) }
+  .experiments .toolbar { align-items:start }
+}
+</style>
+<script src="/static/experiments.js" defer></script>
+</head>
+<body>
+<!-- reviewer-navigation -->
+<main class="workbench experiments">
+<header class="heading"><h1>Experiments</h1><button type="button" id="new" class="primary" disabled>New experiment</button></header>
+<p class="notice" id="notice" role="status" aria-live="polite"></p>
+<section id="overview" aria-label="Project experiments">
+  <div class="surface table-scroll" id="list"><p class="empty">Loading experiments…</p></div>
+</section>
+<section id="definition" class="surface card stack" aria-labelledby="form-title" hidden>
+  <h2 id="form-title">New experiment</h2>
+  <form id="form" class="stack">
+    <div class="editor">
+      <label class="field" for="name">Name<input id="name" required maxlength="200" autocomplete="off" placeholder="Checkout layout"></label>
+      <label class="field" for="flag">Multivariate flag<select id="flag" required></select></label>
+      <label class="field" for="control">Control<select id="control" required></select></label>
+      <label class="field" for="window">Outcome window (hours)<input id="window" type="number" required min="1" max="720" step="1" value="24"></label>
+      <label class="field" for="conversion">Primary conversion event<input id="conversion" required maxlength="200" autocomplete="off" placeholder="checkout_completed"></label>
+      <label class="field" for="guardrail">Guardrail event<input id="guardrail" required maxlength="200" autocomplete="off" value="$exception"></label>
+    </div>
+    <fieldset><legend>Variant allocation (%)</legend><div class="split-fields" id="allocation"></div></fieldset>
+    <div class="actions"><button id="save" type="submit" class="primary">Save draft</button><button id="cancel" type="button">Cancel</button></div>
+  </form>
+</section>
+<section id="selected" class="stack" aria-labelledby="selected-name" hidden>
+  <div><button type="button" class="row-action" id="navigation-back">← All experiments</button>
+    <header class="toolbar"><h2 id="selected-name" tabindex="-1"></h2><span class="status-pill" id="selected-status"></span></header></div>
+  <section class="surface card" aria-label="Experiment settings">
+    <dl class="context" id="settings"></dl>
+    <div class="actions detail-actions" id="state-actions"></div>
+  </section>
+  <section id="results" class="surface" aria-labelledby="results-heading" hidden>
+    <header class="toolbar section-heading"><h2 id="results-heading">Outcomes by variant</h2><button type="button" id="refresh">Refresh results</button></header>
+    <div class="card" id="quality" role="status"><p id="results-status"></p><ul id="quality-list"></ul></div>
+    <div class="table-scroll" id="results-table"></div>
+    <details class="compare" id="method" hidden><summary>How results are calculated</summary>
+      <p>Each identity is assigned by its first eligible flag call. Linked IDs are counted as one person across sessions. Conversion and guardrail each count once per person, strictly after first exposure and through the end of their outcome window. Mixed exposures stay in the first assigned arm and are flagged for review.</p>
+      <p>Lift is measured against the control. Percentage-point intervals use Newcombe score intervals with a Bonferroni correction across comparisons and both outcomes. Intervals are shown after follow-up when every arm has at least 30 mature people and the exposure checks pass. The sample ratio uses a Pearson chi-square test at p &lt; 0.01, with at least 5 expected people in each arm.</p>
+      <p>Counts reflect events the warehouse can currently see. Delayed events and new identity links can update earlier results.</p>
+    </details>
+  </section>
+</section>
+</main>
+</body>
+</html>

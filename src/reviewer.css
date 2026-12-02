@@ -80,6 +80,7 @@ body.workspace-compact { --workspace-width: 62px; }
 .workspace-group [data-view=replay] svg { color: #37897f; }
 .workspace-group [data-view=errors] svg { color: #ce6e4d; }
 .workspace-group [data-view=feature-flags] svg { color: #5279af; }
+.workspace-group [data-view=experiments] svg { color: #ad5684; }
 .workspace-explore svg { color: #737169; }
 .workspace-collapse {
   margin-top: auto;
@@ -124,8 +125,9 @@ body.workspace-compact { --workspace-width: 62px; }
   .workspace-group a span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
   .workspace-collapse, .workspace-explore { display: none; }
 }
-@media (max-width: 400px) {
+@media (max-width: 430px) {
   .workspace-nav .workspace-brand span { display: none; }
+  .workspace-group a { width: 34px; }
 }
 
 /* Tables, controls and detail panels shared by errors and feature flags. */
