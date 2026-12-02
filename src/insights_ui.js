@@ -56,6 +56,66 @@ function queryBehavioralInsight(kind, definition, bounds, selection, signal) {
   });
 }
 
+async function loadCohortOptions(select, selected, signal) {
+  let cursor;
+  do {
+    const params = new URLSearchParams({limit: "100"});
+    if (cursor) params.set("cursor", cursor);
+    const page = await requestJson("/analytics/api/cohorts", params, {signal});
+    for (const cohort of page.cohorts) select.add(new Option(cohort.name, cohort.id));
+    cursor = page.next_cursor;
+  } while (cursor);
+  select.value = selected || "";
+  if (selected && select.value !== selected) throw new Error("The saved cohort is unavailable.");
+}
+
+async function showCohortRecordings(selected) {
+  const {body, status, signal} = insightDialog("Cohort recordings");
+  const picker = document.createElement("select");
+  picker.setAttribute("aria-label", "Saved cohort");
+  picker.add(new Option("Choose a cohort", ""));
+  const list = document.createElement("ul");
+  list.className = "insight-results";
+  const more = insightButton("Load more recordings", () => load(false));
+  more.hidden = true;
+  body.append(picker, list, more);
+  let cursor, request;
+  async function load(reset) {
+    request?.abort();
+    request = new AbortController();
+    const active = AbortSignal.any([signal, request.signal]);
+    if (reset) { list.replaceChildren(); cursor = null; }
+    more.hidden = true;
+    status.textContent = "";
+    if (!picker.value) return;
+    status.textContent = "Loading recordings…";
+    try {
+      const page = await requestJson("/analytics/api/cohorts/" + encodeURIComponent(picker.value) + "/recordings",
+        new URLSearchParams(cursor || {}), {signal: active});
+      if (active.aborted) return;
+      for (const row of page.recordings) {
+        const link = document.createElement("a");
+        link.href = "/replay?" + new URLSearchParams({session_id: row.session_id, ...(row.event_at && {event_at: row.event_at})});
+        link.textContent = row.session_id + " · " + new Date(row.started_at).toLocaleString();
+        const item = document.createElement("li");
+        item.append(link);
+        list.append(item);
+      }
+      cursor = page.next_cursor;
+      more.hidden = cursor == null;
+      status.textContent = list.childElementCount ? "" : "No recordings for this cohort.";
+    } catch (error) {
+      if (!active.aborted) { status.textContent = error.message; more.hidden = false; }
+    }
+  }
+  picker.addEventListener("change", () => load(true));
+  try {
+    await loadCohortOptions(picker, selected, signal);
+    if (selected) await load(true);
+    else if (picker.options.length === 1) status.textContent = "Save a cohort from a funnel to see its recordings.";
+  } catch (error) { if (!signal.aborted) status.textContent = error.message; }
+}
+
 function insightField(name) {
   return els.filters.elements.namedItem(name)?.value.trim() || "";
 }

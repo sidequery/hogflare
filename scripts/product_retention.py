@@ -26,7 +26,7 @@ REPLAY_SESSION = "coalesce(" + ", ".join(
 
 
 def validate_definition(value):
-    fields = {"start_event", "return_event", "period", "horizon", "segment_property"}
+    fields = {"start_event", "return_event", "period", "horizon", "segment_property", "cohort_id"}
     if not isinstance(value, dict) or value.keys() - fields:
         raise ValueError("Invalid retention definition")
     definition = {}
@@ -41,6 +41,8 @@ def validate_definition(value):
     definition["horizon"] = horizon
     if "segment_property" in value:
         definition["segment_property"] = text_value(value["segment_property"], "Start event property")
+    if "cohort_id" in value:
+        definition["cohort_id"] = text_value(value["cohort_id"], "Saved cohort")
     return definition
 
 
@@ -122,7 +124,17 @@ def run(runner, query):
         "team_id": query.get("team_id"),
     }
     con = runner.layer.adapter.raw_connection
-    ctes = retention_ctes(runner.base_sql["events"], definition.get("segment_property"))
+    events = runner.base_sql["events"]
+    if "cohort_id" in definition:
+        from product_funnels import cohort_members
+        members, membership_params = cohort_members(events, query.get("cohort_source"), parameters["team_id"])
+        parameters.update(membership_params)
+        events = f"""
+            select e.* from ({events}) e semi join ({members}) m
+              on (nullif(e.resolved_person_id, '') is not null) = m.identity_kind
+             and coalesce(nullif(e.resolved_person_id, ''), e.distinct_id) = m.identity_id
+        """
+    ctes = retention_ctes(events, definition.get("segment_property"))
     if panel == "contributors":
         return contributors(con, ctes, parameters, query, first, last, bool(definition.get("segment_property")))
     groups, latest = summary(con, ctes, parameters, first, cohort_count)

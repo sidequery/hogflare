@@ -131,6 +131,17 @@ class ProductRetentionTests(unittest.TestCase):
         self.assertEqual({group["label"]: group["cohort_size"] for group in result["groups"]},
                          {"All people": 4, "pro": 1, "free": 1, "Missing property": 2})
 
+    def test_saved_cohort_distinguishes_person_ids_from_anonymous_distinct_ids(self):
+        definition = {"start_event": "Collision Start", "return_event": "Collision Return",
+                      "period": "day", "horizon": 1, "cohort_id": "source"}
+        source = {"definition": {"steps": [{"event": "Collision Start"}, {"event": "Collision Return"}]},
+                  "date_from": "2025-01-01", "date_to": "2025-01-04", "as_of": "2025-01-06",
+                  "step": 2, "cohort": "dropped"}
+        dropped = self.query(definition=definition, cohort_source=source)["groups"][0]
+        linked = self.query(definition=definition, cohort_source={**source, "cohort":"reached"})["groups"][0]
+        self.assertEqual((dropped["cohort_size"], dropped["curve"][0]["retained"]), (1, 0))
+        self.assertEqual((linked["cohort_size"], linked["curve"][0]["retained"]), (1, 1))
+
     def test_same_event_week_starts_monday_and_follows_after_cohort_range(self):
         definition = {"start_event": "Heartbeat", "return_event": "Heartbeat", "period": "week", "horizon": 2}
         result = self.query(definition=definition, date_from="2025-01-05T22:55:00Z",

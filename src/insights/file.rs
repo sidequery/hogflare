@@ -29,6 +29,7 @@ impl InsightStore {
     pub(super) async fn execute(&self, project: &str, operation: Operation) -> io::Result<Output> {
         let dir = self.0.join(hex::encode(Sha256::digest(project.as_bytes())));
         tokio::task::spawn_blocking(move || match operation {
+            Operation::Cohort(action) => cohort(&dir.join("cohorts"), action),
             Operation::Alert(action) => alert(&dir, action).map(Output::Alert),
             Operation::Dashboard(action) => {
                 dashboard(&dir.join("dashboards"), action).map(Output::Dashboard)
@@ -98,6 +99,46 @@ impl InsightStore {
         })
         .await?
     }
+}
+
+fn cohort(dir: &Path, action: super::cohorts::Action) -> io::Result<Output> {
+    use super::cohorts::{page, Action, Cohort, Reply};
+    let read_record = |id: &str| -> io::Result<Cohort> {
+        Ok(serde_json::from_reader(fs::File::open(dir.join(id))?)?)
+    };
+    let reply = match action {
+        Action::Save(cohort) => {
+            fs::create_dir_all(dir)?;
+            let tmp = dir.join(format!(".{}.tmp", cohort.id));
+            let mut file = fs::File::create_new(&tmp)?;
+            let write = (|| -> io::Result<()> {
+                serde_json::to_writer(&mut file, &cohort)?;
+                file.sync_all()?;
+                fs::rename(&tmp, dir.join(&cohort.id))?;
+                fs::File::open(dir)?.sync_all()
+            })();
+            if write.is_err() {
+                let _ = fs::remove_file(tmp);
+            }
+            write?;
+            Reply::One { cohort }
+        }
+        Action::Get(id) => match read_record(&id) {
+            Ok(cohort) => Reply::One { cohort },
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Output::Missing),
+            Err(err) => return Err(err),
+        },
+        Action::List { before, limit } => {
+            let keys = page_keys(dir, before.as_deref(), limit)?;
+            page(
+                keys.iter()
+                    .map(|key| read_record(key))
+                    .collect::<io::Result<_>>()?,
+                limit,
+            )
+        }
+    };
+    Ok(Output::Cohort(reply))
 }
 
 fn alert(dir: &Path, action: super::alerts::Action) -> io::Result<super::alerts::Reply> {
@@ -209,10 +250,19 @@ fn read(path: &Path) -> io::Result<SavedInsight> {
 }
 
 fn list(dir: &Path, cursor: Option<&str>, limit: usize) -> io::Result<Output> {
+    let keys = page_keys(dir, cursor, limit)?;
+    let rows = keys
+        .iter()
+        .map(|key| read(&dir.join(key)))
+        .collect::<io::Result<_>>()?;
+    Ok(Output::Page(Page::from_rows(rows, limit)))
+}
+
+fn page_keys(dir: &Path, cursor: Option<&str>, limit: usize) -> io::Result<Vec<String>> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return Ok(Output::Page(Page::from_rows(Vec::new(), limit)));
+            return Ok(Vec::new());
         }
         Err(err) => return Err(err),
     };
@@ -228,12 +278,8 @@ fn list(dir: &Path, cursor: Option<&str>, limit: usize) -> io::Result<Output> {
         }
     }
     keys.sort_unstable_by(|left, right| right.cmp(left));
-    let rows = keys
-        .iter()
-        .take(limit + 1)
-        .map(|key| read(&dir.join(key)))
-        .collect::<io::Result<Vec<_>>>()?;
-    Ok(Output::Page(Page::from_rows(rows, limit)))
+    keys.truncate(limit + 1);
+    Ok(keys)
 }
 
 #[cfg(test)]

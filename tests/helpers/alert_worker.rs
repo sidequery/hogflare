@@ -23,6 +23,13 @@ async fn deployed_worker_cron_sends_one_alert_and_keeps_its_state_on_restart(
                 assert_eq!(headers["authorization"], "Bearer test-alert-query-token");
                 assert_eq!(query["api_key"], PROJECT);
                 match query["operation"].as_str() {
+                    Some("product_funnel") if query["panel"] == "validate_cohort" => {
+                        Ok(Json(json!({"definition": query["definition"]})))
+                    }
+                    Some("product_funnel") if query["panel"] == "cohort_recordings" => {
+                        assert_eq!(query["source"]["cohort"], "dropped");
+                        Ok(Json(json!({"recordings":[],"next_cursor":null})))
+                    }
                     Some("insight_alert_source") => {
                         Ok(Json(json!({"latest_ingested_at":query["as_of"]})))
                     }
@@ -87,6 +94,13 @@ crons = ["*/5 * * * *"]
     let client = Client::builder().timeout(Duration::from_secs(10)).build()?;
     let reviewer = |req: reqwest::RequestBuilder| req.basic_auth("reviewer", Some(PASSWORD));
     let base = format!("http://127.0.0.1:{port}");
+    let cohorts = format!("{base}/analytics/api/cohorts");
+    let cohort: Value = reviewer(client.post(&cohorts))
+        .json(&json!({"name":"Signup drop-offs","source":{
+            "definition":{"steps":[{"event":"opened"},{"event":"signup"}],"window_hours":24},
+            "date_from":"2025-06-01","date_to":"2025-06-02","as_of":"2025-06-04","step":2,"cohort":"dropped"
+        }}))
+        .send().await?.error_for_status()?.json().await?;
     let saved: Value = reviewer(client.post(format!("{base}/analytics/api/insights")))
         .json(&json!({"name":"Paid checkout", "query": {
             "event_name":"checkout", "metric":"events.capture_events", "property_key":"plan", "property_value":"paid"
@@ -138,6 +152,24 @@ crons = ["*/5 * * * *"]
     cleanup_wrangler(&mut worker).await;
     let mut worker = start_worker()?;
     wait_for_health(port, &mut worker).await?;
+    let saved_cohorts: Value = reviewer(client.get(&cohorts))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let cohort_id = cohort["cohort"]["id"].as_str().ok_or("missing cohort ID")?;
+    assert_eq!(
+        saved_cohorts["cohorts"],
+        json!([{"id":cohort_id,"name":"Signup drop-offs"}])
+    );
+    let recordings: Value = reviewer(client.get(format!("{cohorts}/{cohort_id}/recordings")))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(recordings["recordings"], json!([]));
     let listed: Value = reviewer(client.get(&alerts))
         .send()
         .await?

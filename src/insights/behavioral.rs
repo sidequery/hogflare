@@ -42,6 +42,7 @@ impl Kind {
 pub(crate) struct Warehouse {
     client: Option<Arc<ProductAnalyticsClient>>,
     team: Option<i64>,
+    store: super::InsightStore,
 }
 
 impl FromRef<AppState> for Warehouse {
@@ -49,6 +50,7 @@ impl FromRef<AppState> for Warehouse {
         Self {
             client: state.analytics.clone(),
             team: state.posthog_team_id,
+            store: state.insights.clone(),
         }
     }
 }
@@ -61,7 +63,7 @@ impl FromRef<super::InsightStore> for Warehouse {
 }
 
 impl Warehouse {
-    async fn execute(
+    pub(super) async fn execute(
         &self,
         project: &str,
         kind: Kind,
@@ -77,6 +79,9 @@ impl Warehouse {
         payload["api_key"] = json!(project);
         payload["team_id"] = json!(self.team);
         payload["operation"] = json!(kind.operation());
+        if let (Kind::Retention, Some(id)) = (kind, payload["definition"]["cohort_id"].as_str()) {
+            payload["cohort_source"] = super::cohorts::source(&self.store, project, id).await?;
+        }
         let result = client.execute(payload).await.map_err(|cause| {
             tracing::error!(error = %cause, "saved analysis query failed");
             error(StatusCode::BAD_GATEWAY, "The insight query failed.")
@@ -100,6 +105,7 @@ struct Analysis {
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .merge(super::cohorts::routes())
         .route("/analytics/funnels", get(page))
         .route("/analytics/retention", get(page))
         .route("/analytics/api/behavioral-insights", post(analyze))
