@@ -25,9 +25,15 @@ The native service can also be built with `cargo build --release --bin query_ser
 
 ### Reviewer sign-in and project scope
 
-Configure `POSTHOG_API_KEY` as the one SDK project this deployment serves. Set `HOGFLARE_REVIEWER_PASSWORD` as a Worker secret. Browse the Worker origin over HTTPS and sign in when prompted with username **reviewer** and that password. The browser reuses the same-origin login for the reviewer's API calls. Separate deployments, identity namespaces and credentials are required for separate projects. For command-line review requests use HTTP Basic, for example `curl --user reviewer "$HOGFLARE_URL/analytics/api/readiness"` (curl prompts for the password). The SDK project token is public and does not grant reviewer access.
+Provision the application and its identity policies with the [Cloudflare Access Terraform module](../deploy/admin-access/README.md).
 
-Worker reviewer pages and reads are disabled until configured. On a native development server explicitly bound to loopback, set `HOGFLARE_ALLOW_LOCAL_REVIEW=1` and `POSTHOG_API_KEY` to enable passwordless review from a loopback hostname. Use a reviewer password for other network interfaces. Restarting native development ingestion resets its in-memory identities. Use the Worker for durable production ingestion.
+Configure `POSTHOG_API_KEY` for the single project this deployment serves. Put the entire admin hostname behind a Cloudflare Access self-hosted application. Configure an Access Allow policy for the people or groups that may see project data, using your organization's chosen identity providers. Keep the SDK hostname available to instrumented clients.
+
+On the Worker or native origin, set `HOGFLARE_ACCESS_TEAM_DOMAIN` to your bare team hostname (for example `example.cloudflareaccess.com`) and `HOGFLARE_ACCESS_AUD` to this application's audience tag. Every admin page, asset and admin API verifies the signed Access application assertion. Access configuration takes precedence over Basic and local login on every hostname. Incomplete settings fail at startup or Worker request initialization. The public capture token grants no admin permissions.
+
+Admitted users have the viewer role. Set `HOGFLARE_ACCESS_PUBLISHERS` to comma-separated exact email addresses to grant publishing, including saving insights, dashboards and cohorts, changing issue status, and publishing flags. For automation, create a Service Auth policy on the admin application, send the service token's client ID and secret to the admin hostname, and add its exact client ID to `HOGFLARE_ACCESS_PUBLISHER_SERVICE_TOKENS` for writes. Import and other operator APIs also enforce their existing credentials. `GET /admin/api/session` reports the effective role. [Access application claims](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/application-token/)
+
+For existing deployments using HTTP Basic, set the Worker secret `HOGFLARE_REVIEWER_PASSWORD` and use the username `reviewer`. Local development can use `HOGFLARE_ALLOW_LOCAL_REVIEW=1` with `POSTHOG_API_KEY` on a native server bound to loopback. Both modes grant publisher permissions. Without configured admin authentication, reviewer routes remain disabled. Native development ingestion resets its in-memory identities on restart.
 
 The examples below use stable table names for a fresh deployment: `default.hogflare_events` and `default.hogflare_persons`. If you use versioned names during migration, substitute those names consistently in the sink commands and queries.
 
@@ -120,7 +126,9 @@ To enable [saved insight alerts](saved-insights.md#insight-alerts), include the 
 | `HOGFLARE_LOCAL_FLAG_SECRET` | For server SDK local evaluation | Separate random credential for the authenticated flag definitions endpoints. See [server SDK local evaluation](feature-flags.md#server-sdk-local-evaluation). |
 | `HOGFLARE_QUERY_URL` | For Worker analytics and issues | HTTPS origin of the native query service. |
 | `HOGFLARE_QUERY_TOKEN` | For the query tier | Shared service credential. Configure at both ends. |
-| `HOGFLARE_REVIEWER_PASSWORD` | For reviewer access | Browser Basic credential for the single project's reviewer. |
+| `HOGFLARE_ACCESS_TEAM_DOMAIN`, `HOGFLARE_ACCESS_AUD` | For Cloudflare Access | Team hostname and the admin application's audience tag. |
+| `HOGFLARE_ACCESS_PUBLISHERS`, `HOGFLARE_ACCESS_PUBLISHER_SERVICE_TOKENS` | Optional | Comma-separated publisher emails and service-token client IDs, respectively. |
+| `HOGFLARE_REVIEWER_PASSWORD` | Legacy Basic auth | Shared reviewer password, effective only outside Access mode. |
 
 ## Secrets
 
@@ -138,7 +146,8 @@ bunx wrangler secret put HOGFLARE_FEATURE_FLAGS
 bunx wrangler secret put HOGFLARE_LOCAL_FLAG_SECRET
 bunx wrangler secret put HOGFLARE_REPLAY_R2_SQL_TOKEN
 bunx wrangler secret put HOGFLARE_QUERY_TOKEN
-bunx wrangler secret put HOGFLARE_REVIEWER_PASSWORD
+# Legacy Basic-auth mode only
+# bunx wrangler secret put HOGFLARE_REVIEWER_PASSWORD
 ```
 
 ## Deploy

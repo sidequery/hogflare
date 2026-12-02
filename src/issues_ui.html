@@ -238,7 +238,7 @@
           ["Ignore", "ignored"],
           ["Reopen", "active"],
         ])
-          if (status !== issue.status) {
+          if (status !== issue.status && document.documentElement.dataset.adminRole !== "viewer") {
             actions.append(
               button(label, async () => {
                 const guard = version;

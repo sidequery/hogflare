@@ -676,6 +676,8 @@ fn router(state: AppState) -> Router {
         .merge(sourcemaps::routes())
         .merge(lifecycle::routes())
         .route("/", get(app_ui))
+        .route("/admin/api/session", get(reviewer::session))
+        .route("/static/replay/:asset", get(ui::replay_asset))
         .route(
             "/static/reviewer/hog.png",
             get(|| async {
@@ -727,18 +729,25 @@ fn router(state: AppState) -> Router {
             state.reviewer.clone(),
             reviewer::authorize,
         ));
+    let mut operator = Router::new()
+        .route("/internal/import/identity", post(identity_import::apply))
+        .route(
+            "/errors/api/issues/:fingerprint/status",
+            patch(update_error_issue_status).post(update_error_issue_status),
+        )
+        .route("/__debug/person/:id", get(debug_person));
+    if matches!(state.reviewer, reviewer::ReviewerAccess::Cloudflare { .. }) {
+        operator = operator.route_layer(axum::middleware::from_fn_with_state(
+            state.reviewer.clone(),
+            reviewer::authorize,
+        ));
+    }
     let router = Router::new()
         .merge(sdk)
         .merge(review)
         .merge(insights::access::results())
         .merge(local_flags::routes())
-        .route("/internal/import/identity", post(identity_import::apply))
-        .route("/static/replay/:asset", get(ui::replay_asset))
-        .route(
-            "/errors/api/issues/:fingerprint/status",
-            patch(update_error_issue_status).post(update_error_issue_status),
-        )
-        .route("/__debug/person/:id", get(debug_person))
+        .merge(operator)
         .route("/healthz", get(health))
         .with_state(state);
 
@@ -2031,8 +2040,8 @@ async fn health() -> impl IntoResponse {
 }
 
 #[cfg_attr(target_arch = "wasm32", worker::send)]
-async fn app_ui() -> impl IntoResponse {
-    Html(ui::app_html())
+async fn app_ui(axum::Extension(role): axum::Extension<reviewer::AdminRole>) -> impl IntoResponse {
+    Html(ui::app_html_for(role))
 }
 
 #[cfg_attr(target_arch = "wasm32", worker::send)]

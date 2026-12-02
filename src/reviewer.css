@@ -1,4 +1,7 @@
 /* Shared reviewer frame. Scene-specific content lives with each page. */
+.workspace-viewer { display: none; }
+html[data-admin-role="viewer"] .workspace-viewer { display: block; color: var(--workspace-muted); padding: 4px 12px; }
+html[data-admin-role="viewer"] [data-requires-publisher] { display: none !important; }
 :root {
   --workspace-bg: #f4f3f0;
   --workspace-edge: #dfddd7;

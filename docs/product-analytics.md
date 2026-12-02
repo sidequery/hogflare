@@ -61,12 +61,14 @@ The impact panel compares all project sessions during equal windows before and a
 
 For a flag, the first observed `$feature_flag_called` response in each window assigns a person and a session independently to a variant. People use linked identity where available, including sessionless SDK calls. The session conversion numerator requires the conversion at or after that session's first call. Boolean false is a measured response. Sessions without a matching response contribute only to the project-wide comparison. The panel links up to 20 sessions active after the change and 20 issues whose first recorded occurrence falls in the after window. These are observational comparisons.
 
-CI can create a marker using the same reviewer credential. Supply a stable UUID for retries. Reusing the ID with a changed label or explicit timestamp returns HTTP 409. Omitting `at` uses the server clock.
+CI can create a marker on the admin hostname using a publisher service token. Supply a stable UUID for retries. Reusing the ID with a changed label or explicit timestamp returns HTTP 409. Omitting `at` uses the server clock.
 
 ```sh
-curl --fail-with-body --user "reviewer:$HOGFLARE_REVIEWER_PASSWORD" \
+curl --fail-with-body \
+  -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" \
+  -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" \
   --json '{"id":"6a48d798-a7bd-43b4-92e3-e423597bdba5","label":"Checkout 2.1","at":"2026-11-28T18:35:00Z"}' \
-  "$HOGFLARE_URL/analytics/api/releases"
+  "$HOGFLARE_ADMIN_ORIGIN/analytics/api/releases"
 ```
 
 Use `GET /analytics/api/releases?date_from=<RFC3339>&date_to=<RFC3339>` to list markers and `GET /analytics/api/releases/<id>/impact?conversion_event=signup&flag=checkout&hours=24` for impact. Persist the query service's `HOGFLARE_RELEASES_DATABASE` SQLite file on durable storage. The supplied image uses `/data/releases.sqlite3` in the Compose query-data volume. Native development defaults to `.hogflare/releases.sqlite3`.

@@ -584,7 +584,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(experiments::routes())
         .route(
             "/feature-flags",
-            get(|| async { Html(crate::ui::reviewer_html(include_str!("flag_control.html"))) }),
+            get(|axum::Extension(role): axum::Extension<crate::reviewer::AdminRole>| async move { Html(crate::ui::reviewer_html(include_str!("flag_control.html"), role)) }),
         )
         .route("/feature-flags/api/config", get(current).put(publish))
         .route("/feature-flags/api/history", get(history))
@@ -594,10 +594,10 @@ pub(crate) fn routes() -> Router<AppState> {
 }
 
 #[cfg_attr(target_arch = "wasm32", worker::send)]
-async fn current(State(state): State<AppState>) -> Result<Json<Value>, FlagControlError> {
+async fn current(State(state): State<AppState>, axum::Extension(role): axum::Extension<crate::reviewer::AdminRole>) -> Result<Json<Value>, FlagControlError> {
     let revision = state.flag_control.load(None, &state.feature_flags).await?;
     Ok(Json(
-        json!({"current":revision, "writable":!matches!(state.flag_control, FlagControl::Deployment)}),
+        json!({"current":revision, "writable":role == crate::reviewer::AdminRole::Publisher && !matches!(state.flag_control, FlagControl::Deployment)}),
     ))
 }
 

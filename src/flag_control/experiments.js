@@ -354,7 +354,7 @@ window.addEventListener("popstate", () => { if (project) render(); });
 
 api().then(value => {
     project = value;
-    if (!project.writable) notice("This deployment needs a persistent flag store to manage experiments.");
+    if (!project.writable && document.documentElement.dataset.adminRole !== "viewer") notice("This deployment needs a persistent flag store to manage experiments.");
     render();
 }).catch(error => {
     el("list").replaceChildren(node("p", error.message, "empty"));

@@ -69,8 +69,8 @@ where
         .route("/analytics/api/dashboards/:id", get(open).put(update))
 }
 
-async fn scene() -> Html<String> {
-    Html(crate::ui::reviewer_html(include_str!("../dashboards.html")))
+async fn scene(axum::Extension(role): axum::Extension<crate::reviewer::AdminRole>) -> Html<String> {
+    Html(crate::ui::reviewer_html(include_str!("../dashboards.html"), role))
 }
 
 #[cfg_attr(target_arch = "wasm32", worker::send)]

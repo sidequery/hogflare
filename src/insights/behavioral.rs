@@ -122,8 +122,8 @@ fn javascript(body: &'static str) -> impl IntoResponse {
     ([("content-type", "text/javascript; charset=utf-8")], body)
 }
 
-async fn page() -> Html<String> {
-    Html(crate::ui::reviewer_html(include_str!("../behavioral.html")))
+async fn page(axum::Extension(role): axum::Extension<crate::reviewer::AdminRole>) -> Html<String> {
+    Html(crate::ui::reviewer_html(include_str!("../behavioral.html"), role))
 }
 
 #[cfg_attr(target_arch = "wasm32", worker::send)]

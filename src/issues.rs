@@ -26,8 +26,8 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/errors/api/status", post(update_status))
 }
 
-async fn page() -> Html<String> {
-    Html(crate::ui::reviewer_html(include_str!("issues_ui.html")))
+async fn page(axum::Extension(role): axum::Extension<crate::reviewer::AdminRole>) -> Html<String> {
+    Html(crate::ui::reviewer_html(include_str!("issues_ui.html"), role))
 }
 
 #[derive(Deserialize, Serialize)]
