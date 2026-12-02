@@ -82,8 +82,39 @@ pub struct ImportConfig {
 pub struct LiveImportConfig {
     endpoint: Url,
     token: String,
+    access_headers: http::HeaderMap,
     verify_only: bool,
     flag_checks: Vec<FlagCheck>,
+}
+
+fn access_headers(
+    client_id: Option<String>,
+    secret: Option<String>,
+) -> Result<http::HeaderMap, ImportError> {
+    let mut headers = http::HeaderMap::new();
+    match (client_id, secret) {
+        (None, None) => {}
+        (Some(id), Some(secret)) => {
+            for (header, raw) in [
+                ("cf-access-client-id", id),
+                ("cf-access-client-secret", secret),
+            ] {
+                let mut value = http::HeaderValue::from_str(&raw).map_err(|_| {
+                    ImportError::InvalidConfig(
+                        "Access service credentials must be valid HTTP header values".into(),
+                    )
+                })?;
+                value.set_sensitive(true);
+                headers.insert(header, value);
+            }
+        }
+        _ => {
+            return Err(ImportError::InvalidConfig(
+                "set both CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET".into(),
+            ))
+        }
+    }
+    Ok(headers)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -144,6 +175,10 @@ impl ImportConfig {
             Some(LiveImportConfig {
                 endpoint,
                 token: required("HOGFLARE_IMPORT_TOKEN", env_var("HOGFLARE_IMPORT_TOKEN"))?,
+                access_headers: access_headers(
+                    env_var("CF_ACCESS_CLIENT_ID"),
+                    env_var("CF_ACCESS_CLIENT_SECRET"),
+                )?,
                 verify_only: args.verify_live,
                 flag_checks: if args.verify_live {
                     if let Some(path) = env_var("IMPORT_FLAG_EXPECTATIONS_FILE") {
@@ -1751,8 +1786,10 @@ impl Importer {
         let live_http = config
             .live
             .as_ref()
-            .map(|_| {
+            .map(|live| {
                 Client::builder()
+                    // Both fixed request paths belong to the configured import origin.
+                    .default_headers(live.access_headers.clone())
                     .redirect(reqwest::redirect::Policy::none())
                     .timeout(config.pipeline_timeout)
                     .build()
@@ -1864,7 +1901,7 @@ impl Importer {
                     "source and live identity disagree; live values were preserved"
                 }
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                    "check the import secret and destination project"
+                    "check Access credentials, the import secret and the destination project"
                 }
                 _ => "live import endpoint did not accept the record",
             };
@@ -3351,6 +3388,7 @@ fn usage() -> String {
         "  --skip-person-output",
         "  --hydrate-live | --verify-live  (IMPORT_LIVE_URL, HOGFLARE_IMPORT_TOKEN and HOGFLARE_API_KEY)",
         "  --dry-run",
+        "  --saved-analytics [--dry-run] (separate saved insight and dashboard import, see --saved-analytics --help)",
     ]
     .join("\n")
 }
@@ -3385,7 +3423,12 @@ mod tests {
                 rows.lock().await.extend(batch);
                 StatusCode::OK
             }))
-            .with_state(captured.clone());
+            .with_state(captured.clone())
+            .layer(axum::middleware::from_fn(|request: axum::extract::Request, next: axum::middleware::Next| async move {
+                assert!(!request.headers().contains_key("cf-access-client-id"));
+                assert!(!request.headers().contains_key("cf-access-client-secret"));
+                next.run(request).await
+            }));
         let sink = TcpListener::bind("127.0.0.1:0").await?;
         let origin = Url::parse(&format!("http://{}/", sink.local_addr()?))?;
         let warehouse_task = tokio::spawn(async { axum::serve(sink, warehouse).await });
@@ -3422,11 +3465,35 @@ mod tests {
         state.import_token = Some("fixture-import".into());
         let app = TcpListener::bind("127.0.0.1:0").await?;
         let base = Url::parse(&format!("http://{}/", app.local_addr()?))?;
-        let live_task = tokio::spawn(crate::serve_with_state(app, state));
+        let access_gate = axum::middleware::from_fn(
+            |req: axum::extract::Request, next: axum::middleware::Next| async move {
+                use axum::response::IntoResponse;
+                if req
+                    .headers()
+                    .get("cf-access-client-id")
+                    .and_then(|h| h.to_str().ok())
+                    != Some("test-client")
+                    || req
+                        .headers()
+                        .get("cf-access-client-secret")
+                        .and_then(|h| h.to_str().ok())
+                        != Some("test-secret")
+                {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                }
+                if req.uri().path().starts_with("/flags") {
+                    assert!(req.headers().get("authorization").is_none());
+                }
+                next.run(req).await
+            },
+        );
+        let live_app = crate::router(state).layer(access_gate);
+        let live_task = tokio::spawn(async move { axum::serve(app, live_app).await });
         let endpoint = base.join("internal/import/identity")?;
         config.live = Some(LiveImportConfig {
             endpoint,
             token: "fixture-import".into(),
+            access_headers: access_headers(Some("test-client".into()), Some("test-secret".into()))?,
             verify_only: false,
             flag_checks: Vec::new(),
         });
@@ -3442,7 +3509,12 @@ mod tests {
         let verified = run_import(verify.clone()).await?;
         assert_eq!(verified.live_verified, 2);
         assert_eq!(verified.flag_assignments_verified, 1);
-        let http = Client::new();
+        let http = Client::builder()
+            .default_headers(access_headers(
+                Some("test-client".into()),
+                Some("test-secret".into()),
+            )?)
+            .build()?;
         let flag_response: Value = http
             .post(base.join("flags")?)
             .json(&json!({

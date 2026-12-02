@@ -24,6 +24,7 @@ struct Draft {
     name: String,
     tiles: Vec<String>,
     revision: Option<u32>,
+    import_id: Option<Uuid>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -107,15 +108,11 @@ async fn create(
             "Omit revision when creating a dashboard.",
         );
     }
-    write(
-        store,
-        scope,
-        Uuid::now_v7().to_string(),
-        1,
-        draft,
-        StatusCode::CREATED,
-    )
-    .await
+    let id = match super::import_id(draft.import_id) {
+        Ok(value) => value.unwrap_or_else(|| Uuid::now_v7().to_string()),
+        Err(response) => return response,
+    };
+    write(store, scope, id, 1, draft, StatusCode::CREATED).await
 }
 
 #[cfg_attr(target_arch = "wasm32", worker::send)]
@@ -125,6 +122,12 @@ async fn update(
     Path(raw): Path<String>,
     Json(draft): Json<Draft>,
 ) -> Response {
+    if draft.import_id.is_some() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "Omit import_id when editing a dashboard.",
+        );
+    }
     let Some(id) = parse_id(&raw) else {
         return missing();
     };

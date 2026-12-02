@@ -36,7 +36,7 @@ impl InsightStore {
             }
             Operation::Save(record) => {
                 fs::create_dir_all(&dir)?;
-                let temp = dir.join(format!(".{}.tmp", record.id));
+                let temp = dir.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
                 let mut file = fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
@@ -44,16 +44,21 @@ impl InsightStore {
                 let result = (|| {
                     file.write_all(&serde_json::to_vec(&record)?)?;
                     file.sync_all()?;
-                    fs::rename(&temp, dir.join(&record.id))?;
+                    let dest = dir.join(super::insight_storage_key(&record.id));
+                    match fs::hard_link(&temp, &dest) {
+                        Ok(()) => {}
+                        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                            return read(&dest).map(Output::One);
+                        }
+                        Err(err) => return Err(err),
+                    }
                     fs::File::open(&dir)?.sync_all()?;
                     Ok(Output::One(record))
                 })();
-                if result.is_err() {
-                    let _ = fs::remove_file(temp);
-                }
+                let _ = fs::remove_file(temp);
                 result
             }
-            Operation::Open(id) => match read(&dir.join(id)) {
+            Operation::Open(id) => match read(&dir.join(super::insight_storage_key(&id))) {
                 Ok(record) => Ok(Output::One(record)),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Output::Missing),
                 Err(err) => Err(err),
@@ -68,7 +73,7 @@ impl InsightStore {
                 Ok(Output::Access { digest })
             }
             Operation::SetAccess { id, digest } => {
-                if !dir.join(&id).try_exists()? {
+                if !dir.join(super::insight_storage_key(&id)).try_exists()? {
                     return Ok(Output::Missing);
                 }
                 let access_dir = dir.join("access");
@@ -267,12 +272,14 @@ fn page_keys(dir: &Path, cursor: Option<&str>, limit: usize) -> io::Result<Vec<S
         Err(err) => return Err(err),
     };
     let mut keys = Vec::new();
+    let cursor = cursor.map(super::insight_storage_key);
     for entry in entries {
         let entry = entry?;
         let Ok(key) = entry.file_name().into_string() else {
             continue;
         };
-        if uuid::Uuid::parse_str(&key).is_ok() && cursor.is_none_or(|before| key.as_str() < before)
+        if uuid::Uuid::parse_str(key.strip_prefix('!').unwrap_or(&key)).is_ok()
+            && cursor.as_deref().is_none_or(|before| key.as_str() < before)
         {
             keys.push(key);
         }

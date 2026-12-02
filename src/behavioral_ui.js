@@ -25,7 +25,12 @@
     }
     const end = new Date();
     const start = new Date(end);
-    if (range.value === "today") start.setUTCHours(0,0,0,0);
+    const calendar = /^utc_days_(\d{1,3})$/.exec(range.value);
+    if (calendar && Number(calendar[1]) <= 366) {
+      start.setUTCHours(0,0,0,0);
+      start.setUTCDate(start.getUTCDate() - Number(calendar[1]));
+      end.setUTCHours(24,0,0,0);
+    } else if (range.value === "today") start.setUTCHours(0,0,0,0);
     else if (Object.hasOwn(durations, range.value)) start.setUTCDate(start.getUTCDate() - durations[range.value]);
     else {
       const years = {year:1,"2y":2,"5y":5}[range.value];
@@ -37,7 +42,11 @@
   function setRange(query) {
     const bounds = ["date_from","date_to"].map(key => url.get(key) || query[key]);
     const preset = bounds.some(Boolean) ? "custom" : query.date_preset || "30d";
-    if (![...range.options].some(option => option.value === preset)) range.add(new Option(preset,preset));
+    if (![...range.options].some(option => option.value === preset)) {
+      const calendar = /^utc_days_(\d{1,3})$/.exec(preset);
+      const label = calendar ? `Today and previous ${calendar[1]} UTC days` : preset;
+      range.add(new Option(label,preset));
+    }
     range.value = preset;
     const now = Date.now();
     byId("from").value = new Date(bounds[0] || now - 30*86400000).toISOString().slice(0,-1);

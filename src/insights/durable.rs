@@ -94,12 +94,20 @@ impl DurableObject for InsightDurableObject {
             Operation::Alert(action) => Output::Alert(alert(&storage.sql(), action)?),
             Operation::Dashboard(action) => Output::Dashboard(dashboard(&storage.sql(), action)?),
             Operation::Save(record) => {
-                storage
-                    .put(&record.id, serde_json::to_string(&record)?)
-                    .await?;
+                let key = super::insight_storage_key(&record.id);
+                if key.starts_with('!') {
+                    // DO input gates serialize this lookup and its immediately-following write.
+                    if let Some(saved) = storage.get::<String>(&key).await? {
+                        return Response::from_json(&Output::One(serde_json::from_str(&saved)?));
+                    }
+                }
+                storage.put(&key, serde_json::to_string(&record)?).await?;
                 Output::One(record)
             }
-            Operation::Open(id) => match storage.get::<String>(&id).await? {
+            Operation::Open(id) => match storage
+                .get::<String>(&super::insight_storage_key(&id))
+                .await?
+            {
                 Some(value) => Output::One(serde_json::from_str(&value)?),
                 None => Output::Missing,
             },
@@ -107,7 +115,11 @@ impl DurableObject for InsightDurableObject {
                 digest: storage.get::<String>(&format!("z-access:{id}")).await?,
             },
             Operation::SetAccess { id, digest } => {
-                if storage.get::<String>(&id).await?.is_none() {
+                if storage
+                    .get::<String>(&super::insight_storage_key(&id))
+                    .await?
+                    .is_none()
+                {
                     Output::Missing
                 } else {
                     let key = format!("z-access:{id}");
@@ -122,6 +134,7 @@ impl DurableObject for InsightDurableObject {
             }
             Operation::List { cursor, limit } => {
                 let mut options = ListOptions::new().reverse(true).end("g").limit(limit + 1);
+                let cursor = cursor.as_deref().map(super::insight_storage_key);
                 if let Some(before) = cursor.as_deref() {
                     options = options.end(before);
                 }
