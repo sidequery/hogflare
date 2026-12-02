@@ -292,7 +292,7 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route(
             "/experiments",
-            get(|| async { Html(crate::ui::reviewer_html(include_str!("experiments.html"))) }),
+            get(|axum::Extension(role): axum::Extension<crate::reviewer::AdminRole>| async move { Html(crate::ui::reviewer_html(include_str!("experiments.html"), role)) }),
         )
         .route(
             "/static/experiments.js",
@@ -312,7 +312,7 @@ pub(super) fn routes() -> Router<AppState> {
 }
 
 #[cfg_attr(target_arch = "wasm32", worker::send)]
-async fn list(State(state): State<AppState>) -> Result<Json<Value>, FlagControlError> {
+async fn list(State(state): State<AppState>, axum::Extension(role): axum::Extension<crate::reviewer::AdminRole>) -> Result<Json<Value>, FlagControlError> {
     let record = state.flag_control.snapshot(&state.feature_flags).await?;
     let config = &record.revision.configuration;
     let store = FeatureFlagStore::from_configuration(config.clone()).map_err(storage_error)?;
@@ -329,7 +329,7 @@ async fn list(State(state): State<AppState>) -> Result<Json<Value>, FlagControlE
         })
         .collect();
     Ok(Json(json!({
-        "writable": !matches!(state.flag_control, FlagControl::Deployment),
+        "writable": role == crate::reviewer::AdminRole::Publisher && !matches!(state.flag_control, FlagControl::Deployment),
         "revision": record.revision.revision,
         "flags": flags,
         "experiments": record.experiments.iter().rev().map(Experiment::view).collect::<Vec<_>>(),

@@ -2182,7 +2182,7 @@
           fields.sample.value = rule?.sample_percent ?? 100;
           showRule();
           fieldset.disabled = !body.writable;
-          status.textContent = !body.writable ? "A persistent project store is required to save settings." : options ? "Capture settings saved." : "";
+          status.textContent = document.documentElement.dataset.adminRole === "viewer" ? "Publisher access is required to save settings." : !body.writable ? "A persistent project store is required to save settings." : options ? "Capture settings saved." : "";
         }
         panel.addEventListener("toggle", () => {
           if (panel.open) {
@@ -3695,7 +3695,7 @@
           const insight = openedInsight;
           right.append(insightButton("Alerts", () => showInsightAlerts(insight)));
         }
-        right.append(save);
+        if (document.documentElement.dataset.adminRole !== "viewer") right.append(save);
         bar.append(left, right);
         return bar;
       }
@@ -4026,7 +4026,9 @@
         explore.classList.add("explore-trend");
         explore.title = "Explore people and sessions";
         explore.prepend(insightIcon("people"));
-        head.append(label, insightButton("Mark deployment", showDeploymentForm), explore);
+        head.append(label);
+        if (document.documentElement.dataset.adminRole !== "viewer") head.append(insightButton("Mark deployment", showDeploymentForm));
+        head.append(explore);
         const legend = renderLegend(config);
         if (series.length && [series[0], series.at(-1)].some(point => insightPartialBucket(point.bucket, charts.focus.granularity))) {
           const note = document.createElement("span");

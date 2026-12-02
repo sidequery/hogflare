@@ -1,3 +1,4 @@
+pub mod access;
 use axum::{
     extract::{Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri},
@@ -14,6 +15,10 @@ use url::form_urlencoded;
 pub enum ReviewerAccess {
     #[default]
     Disabled,
+    Cloudflare {
+        project: String,
+        policy: access::AccessPolicy,
+    },
     Password {
         project: String,
         digest: [u8; 32],
@@ -34,7 +39,7 @@ impl ReviewerAccess {
 
     pub fn project(&self) -> Option<&str> {
         match self {
-            Self::Password { project, .. } => Some(project),
+            Self::Password { project, .. } | Self::Cloudflare { project, .. } => Some(project),
             Self::Local { project } => project.as_deref(),
             Self::Disabled => None,
         }
@@ -45,12 +50,27 @@ impl std::fmt::Debug for ReviewerAccess {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Password { .. } => "Password",
+            Self::Cloudflare { .. } => "Cloudflare Access",
             Self::Local { .. } => "Local",
             Self::Disabled => "Disabled",
         })
     }
 }
 
+#[derive(Clone, Copy, PartialEq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum AdminRole {
+    Viewer,
+    Publisher,
+}
+
+pub(crate) async fn session(
+    axum::Extension(role): axum::Extension<AdminRole>,
+) -> impl IntoResponse {
+    axum::Json(serde_json::json!({"role":role}))
+}
+
+#[cfg_attr(target_arch = "wasm32", worker::send)]
 pub async fn authorize(
     State(access): State<ReviewerAccess>,
     mut request: Request,
@@ -66,7 +86,44 @@ pub async fn authorize(
                 .get(header::HOST)
                 .and_then(|v| v.to_str().ok())
         });
+    let mut role = AdminRole::Publisher;
     match &access {
+        ReviewerAccess::Cloudflare { policy, .. } => {
+            role = match policy.authenticate(request.headers()).await {
+                Ok(role) => role,
+                Err(access::AuthError::Invalid) => {
+                    return denied(
+                        StatusCode::UNAUTHORIZED,
+                        "A valid Cloudflare Access application token is required.",
+                    )
+                }
+                Err(access::AuthError::Unavailable) => {
+                    return denied(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Cloudflare Access signing keys are unavailable.",
+                    )
+                }
+            };
+            let route = request
+                .extensions()
+                .get::<axum::extract::MatchedPath>()
+                .map(|v| v.as_str());
+            let query = request.method() == Method::POST
+                && matches!(
+                    route,
+                    Some(
+                        "/analytics/api/behavioral-insights"
+                            | "/feature-flags/api/preview"
+                            | "/analytics/api/insights/:id/alerts/test"
+                    )
+                );
+            if role == AdminRole::Viewer
+                && !matches!(*request.method(), Method::GET | Method::HEAD)
+                && !query
+            {
+                return denied(StatusCode::FORBIDDEN, "Publisher access is required.");
+            }
+        }
         ReviewerAccess::Disabled => {
             return denied(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -119,6 +176,7 @@ pub async fn authorize(
         *request.uri_mut() = uri;
     }
     request.extensions_mut().insert(access);
+    request.extensions_mut().insert(role);
     let mut response = next.run(request).await;
     response.headers_mut().insert(
         header::CACHE_CONTROL,

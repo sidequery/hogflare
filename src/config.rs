@@ -143,6 +143,7 @@ impl Config {
             posthog_project_api_key.as_deref(),
             worker_secret_or_var_any(env, &["HOGFLARE_REVIEWER_PASSWORD"]),
             false,
+            |name| worker_secret_or_var_any(env, &[name]),
         )?;
         let import_token = worker_secret_or_var_any(env, &["HOGFLARE_IMPORT_TOKEN"]);
         let local_flag_access = crate::local_flags::LocalFlagAccess::configure(
@@ -300,6 +301,7 @@ impl Config {
             posthog_project_api_key.as_deref(),
             env::var("HOGFLARE_REVIEWER_PASSWORD").ok(),
             local_review,
+            |name| env::var(name).ok(),
         )?;
         let import_token = env::var("HOGFLARE_IMPORT_TOKEN").ok();
         let local_flag_access = crate::local_flags::LocalFlagAccess::configure(
@@ -349,14 +351,19 @@ fn reviewer_access(
     project: Option<&str>,
     password: Option<String>,
     local: bool,
+    read: impl Fn(&str) -> Option<String>,
 ) -> Result<ReviewerAccess, ConfigError> {
-    if password.is_none() && !local {
+    let access = crate::reviewer::access::AccessPolicy::configure(read)?;
+    if access.is_none() && password.is_none() && !local {
         return Ok(ReviewerAccess::Disabled);
     }
     let project = project
         .filter(|v| !v.trim().is_empty())
         .ok_or(ConfigError::MissingVar("POSTHOG_API_KEY"))?
         .to_string();
+    if let Some(policy) = access {
+        return Ok(ReviewerAccess::Cloudflare { project, policy });
+    }
     if let Some(password) = password {
         if password.trim().is_empty() {
             return Err(ConfigError::InvalidSetting(

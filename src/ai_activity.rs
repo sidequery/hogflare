@@ -16,8 +16,8 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/ai-activity/api/activity", get(activity))
 }
 
-async fn page() -> Html<String> {
-    Html(crate::ui::reviewer_html(include_str!("ai_activity.html")))
+async fn page(axum::Extension(role): axum::Extension<crate::reviewer::AdminRole>) -> Html<String> {
+    Html(crate::ui::reviewer_html(include_str!("ai_activity.html"), role))
 }
 
 #[derive(Serialize, Deserialize)]

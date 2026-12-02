@@ -381,7 +381,8 @@ async function showInsightAlerts(saved) {
       }
       const actions = document.createElement("div");
       actions.className = "insight-alert-actions";
-      actions.append(insightButton("New alert", () => showEditor()), insightButton("Refresh alerts", () => showList()));
+      if (document.documentElement.dataset.adminRole !== "viewer") actions.append(insightButton("New alert", () => showEditor()));
+      actions.append(insightButton("Refresh alerts", () => showList()));
       content.append(actions);
       if (!rules.length) status.textContent = message || "This insight has no alerts.";
       for (const rule of rules) content.append(showRule(rule));
@@ -420,7 +421,7 @@ async function showInsightAlerts(saved) {
       actions.replaceChildren(confirm, insightButton("Cancel", () => actions.replaceChildren(edit, remove)));
       confirm.focus();
     });
-    actions.append(edit, remove);
+    if (document.documentElement.dataset.adminRole !== "viewer") actions.append(edit, remove);
     entry.append(title, condition, reading);
     if (rule.pending_deliveries) {
       const delivery = document.createElement("p");
@@ -538,6 +539,7 @@ async function showInsightAccess(saved) {
       } else {
         status.textContent = response.enabled ? "API access is enabled." : "API access is off.";
       }
+      if (document.documentElement.dataset.adminRole === "viewer") return;
       if (response.token || response.enabled) {
         actions.append(insightButton("Revoke token", () => run("DELETE")));
       } else {

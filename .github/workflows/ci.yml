@@ -60,6 +60,9 @@ jobs:
       - name: Build worker bundle
         run: worker-build --release
 
+      - name: Verify Cloudflare Access in the Worker runtime
+        run: node tests/js_client/access_worker.cjs
+
       - name: Run tests
         run: cargo test --all --locked
 

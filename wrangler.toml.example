@@ -10,7 +10,12 @@ CLOUDFLARE_PIPELINE_TIMEOUT_SECS = "10"
 # POSTHOG_API_KEY = "phc_your_project"
 # HOGFLARE_QUERY_URL = "https://query.example.com"
 # POSTHOG_SESSION_RECORDING_ENDPOINT = "/s/"
-# Store HOGFLARE_QUERY_TOKEN and HOGFLARE_REVIEWER_PASSWORD as Worker secrets.
+# Configure the self-hosted Access application on the entire admin hostname.
+# HOGFLARE_ACCESS_TEAM_DOMAIN = "example.cloudflareaccess.com"
+# HOGFLARE_ACCESS_AUD = "<admin-application-audience-tag>"
+# HOGFLARE_ACCESS_PUBLISHERS = "editor@example.com"
+# HOGFLARE_ACCESS_PUBLISHER_SERVICE_TOKENS = "<client-id>.access"
+# Store HOGFLARE_QUERY_TOKEN as a Worker secret.
 # Optional saved insight alerts. Store HOGFLARE_ALERT_WEBHOOK_SECRET as a Worker secret.
 # HOGFLARE_ALERT_WEBHOOK_URL = "https://notifications.example.com/hogflare"
 # HOGFLARE_ALERT_PUBLIC_URL = "https://hogflare.example.com"

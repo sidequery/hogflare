@@ -79,10 +79,11 @@ impl Settings {
 #[cfg_attr(target_arch = "wasm32", worker::send)]
 pub(crate) async fn current(
     State(state): State<AppState>,
+    axum::Extension(role): axum::Extension<crate::reviewer::AdminRole>,
 ) -> Result<Json<Value>, FlagControlError> {
     let (revision, settings) = state.flag_control.replay_config().await?;
     Ok(Json(
-        json!({"revision":revision,"settings":settings,"writable":!matches!(state.flag_control,FlagControl::Deployment)}),
+        json!({"revision":revision,"settings":settings,"writable":role == crate::reviewer::AdminRole::Publisher && !matches!(state.flag_control,FlagControl::Deployment)}),
     ))
 }
 

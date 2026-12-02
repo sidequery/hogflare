@@ -22,7 +22,7 @@ impl Default for InsightStore {
 
 impl InsightStore {
     #[cfg(test)]
-    pub(super) fn for_test(path: &Path) -> Self {
+    pub(crate) fn for_test(path: &Path) -> Self {
         Self(path.to_owned())
     }
 

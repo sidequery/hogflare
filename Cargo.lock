@@ -543,6 +543,7 @@ dependencies = [
  "http-body-util",
  "regex",
  "reqwest",
+ "ring",
  "ruzstd",
  "serde",
  "serde_json",
@@ -559,6 +560,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "web-sys",
  "worker",
 ]
 

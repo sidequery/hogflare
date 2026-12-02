@@ -166,7 +166,7 @@ async function load(key) {
     if (target >= 0) edit(target);
     else if (writable && params.get("new")==="1") edit(-1);
     else listScene();
-    if (!writable) status("Deployment configuration is read only. Configure persistent flag storage to publish changes.");
+    if (!writable && document.documentElement.dataset.adminRole !== "viewer") status("Deployment configuration is read only. Configure persistent flag storage to publish changes.");
     el("history").replaceChildren(); el("restore-panel").hidden = true;
     await historyPage();
 }
