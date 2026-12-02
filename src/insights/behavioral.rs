@@ -201,7 +201,8 @@ pub(super) async fn validate_saved(
         .execute(
             project,
             kind,
-            json!({"panel":"validate","definition":definition}),
+            json!({"panel":"validate","definition":definition,
+                   "date_from":bounds.date_from,"date_to":bounds.date_to}),
         )
         .await?;
     if !validated["definition"].is_object() {

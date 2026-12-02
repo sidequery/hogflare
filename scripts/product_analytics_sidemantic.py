@@ -686,8 +686,6 @@ class SidemanticAnalytics:
             import product_funnels
 
             try:
-                if query.get("panel") == "validate":
-                    return {"definition": product_funnels.validate_definition(query.get("definition"))}
                 return product_funnels.run(self, query)
             except ValueError as exc:
                 return {"validation_error": str(exc)}
