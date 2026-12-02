@@ -18,6 +18,7 @@ let insightRelativePreset = "";
 const insightKinds = {
   trend: {label: "Trends", path: "/analytics"},
   funnel: {label: "Funnels", path: "/analytics/funnels", script: "/static/product-funnels.js"},
+  retention: {label: "Retention", path: "/analytics/retention", script: "/static/product-retention.js"},
 };
 window.behavioralInsights = {};
 const insightModules = new Map();

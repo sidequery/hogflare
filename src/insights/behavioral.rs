@@ -19,18 +19,21 @@ use std::{collections::BTreeMap, sync::Arc};
 #[serde(rename_all = "snake_case")]
 pub(super) enum Kind {
     Funnel,
+    Retention,
 }
 
 impl Kind {
     pub(super) fn path(self) -> &'static str {
         match self {
             Self::Funnel => "/analytics/funnels",
+            Self::Retention => "/analytics/retention",
         }
     }
 
     fn operation(self) -> &'static str {
         match self {
             Self::Funnel => "product_funnel",
+            Self::Retention => "product_retention",
         }
     }
 }
@@ -98,6 +101,7 @@ struct Analysis {
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/analytics/funnels", get(page))
+        .route("/analytics/retention", get(page))
         .route("/analytics/api/behavioral-insights", post(analyze))
         .route(
             "/static/behavioral-ui.js",
@@ -106,6 +110,10 @@ pub(crate) fn routes() -> Router<AppState> {
         .route(
             "/static/product-funnels.js",
             get(|| async { javascript(include_str!("../product_funnels.js")) }),
+        )
+        .route(
+            "/static/product-retention.js",
+            get(|| async { javascript(include_str!("../product_retention.js")) }),
         )
         .layer(DefaultBodyLimit::max(32 * 1024))
 }
@@ -128,7 +136,16 @@ async fn analyze(
     if args.keys().any(|key| {
         !matches!(
             key.as_str(),
-            "step" | "cohort" | "offset" | "limit" | "bucket" | "breakdown_value" | "as_of"
+            "step"
+                | "cohort"
+                | "offset"
+                | "limit"
+                | "bucket"
+                | "breakdown_value"
+                | "as_of"
+                | "cohort_date"
+                | "period_index"
+                | "group_id"
         )
     }) {
         return error(
