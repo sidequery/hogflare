@@ -44,6 +44,8 @@ class LifecycleTest(unittest.TestCase):
             "HOGFLARE_ANALYTICS_PREAGG_DATABASE": str(self.directory / "rollup.duckdb"),
             "HOGFLARE_LIFECYCLE_TOKEN": "operator-fixture",
             "HOGFLARE_REVIEWER_PASSWORD": "reviewer-fixture",
+            "CF_ACCESS_CLIENT_ID": "",
+            "CF_ACCESS_CLIENT_SECRET": "",
         }
         Path(self.env["HOGFLARE_ANALYTICS_LOCAL_DATABASE"]).touch()
         self.cache = Path(
@@ -116,6 +118,11 @@ class LifecycleTest(unittest.TestCase):
                     or data["project"] != PROJECT
                     or data["person_id"] != fixture.person_id
                     or self.headers.get("x-hogflare-lifecycle-token") != "operator-fixture"
+                    or (fixture.env["CF_ACCESS_CLIENT_ID"] and (
+                        self.headers.get("CF-Access-Client-Id") != "publisher.access"
+                        or self.headers.get("CF-Access-Client-Secret") != "access-fixture"
+                        or self.headers.get("Authorization") is not None
+                    ))
                 ):
                     self.send_error(403)
                     return
@@ -195,6 +202,7 @@ class LifecycleTest(unittest.TestCase):
         )
 
     def test_resume_after_cross_store_failure(self):
+        self.env.update(CF_ACCESS_CLIENT_ID="publisher.access", CF_ACCESS_CLIENT_SECRET="access-fixture")
         plan = self.erase_plan()
         self.assertEqual(plan["rows"], {"events": 2, "persons": 1})
         self.assertTrue(self.cache.exists())

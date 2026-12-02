@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import fcntl
 import json
 import os
@@ -20,6 +19,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
+
+from admin_auth import admin_headers
 
 from pyiceberg.catalog import load_catalog
 from pyiceberg.expressions import (
@@ -57,7 +58,9 @@ def live_identity(job, distinct_id, action):
         raise ValueError("Use an HTTPS Worker origin or a loopback fixture.")
     if url.username or url.password or url.path not in {"", "/"} or url.query or url.fragment:
         raise ValueError("Expected a bare Worker origin.")
-    credentials = f"reviewer:{os.environ['HOGFLARE_REVIEWER_PASSWORD']}".encode()
+    auth = admin_headers()
+    if not auth:
+        raise ValueError("Configure an Access publisher service token or a reviewer password.")
     body = {key: job[key] for key in ("project", "person_id")}
     body.update(action=action, distinct_id=distinct_id)
     req = Request(
@@ -65,7 +68,7 @@ def live_identity(job, distinct_id, action):
         data=json.dumps(body).encode(),
         headers={
             "Content-Type": "application/json",
-            "Authorization": "Basic " + base64.b64encode(credentials).decode(),
+            **auth,
             "x-hogflare-lifecycle-token": os.environ["HOGFLARE_LIFECYCLE_TOKEN"],
         },
     )
