@@ -97,6 +97,8 @@ jobs:
       - name: Qualify capture, warehouse, charts, and replay through the query tier
         run: |
           cargo build --locked --bin hogflare --bin query_service
+          cargo build --locked --bin import_posthog
+          "$HOGFLARE_ANALYTICS_PYTHON" tests/qualify_saved_analytics_import.py
           "$HOGFLARE_ANALYTICS_PYTHON" tests/qualify_experiments.py
           "$HOGFLARE_ANALYTICS_PYTHON" tests/qualify_cohorts.py
           bun tests/js_client/replay_capture_controls.js

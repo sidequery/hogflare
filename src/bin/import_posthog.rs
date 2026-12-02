@@ -19,7 +19,25 @@ async fn main() {
 }
 
 async fn run() -> Result<(), ImportError> {
-    let config = ImportConfig::from_env_and_args(std::env::args().skip(1))?;
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.iter().any(|arg| arg == "--saved-analytics") {
+        let status = std::process::Command::new("python3")
+            .args([
+                "-I",
+                "-c",
+                include_str!("../../scripts/import_saved_analytics.py"),
+            ])
+            .args(
+                args.iter()
+                    .filter(|arg| arg.as_str() != "--saved-analytics"),
+            )
+            .status()
+            .map_err(|e| {
+                ImportError::InvalidConfig(format!("starting Python 3 for saved analytics: {e}"))
+            })?;
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    let config = ImportConfig::from_env_and_args(args)?;
     let dry_run = config.dry_run;
     let summary = run_import(config).await?;
 

@@ -73,6 +73,7 @@ const QUERY_FIELDS: &[&str] = &[
 struct NewInsight {
     name: String,
     query: BTreeMap<String, String>,
+    import_id: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -147,6 +148,23 @@ fn parse_id(id: &str) -> Option<String> {
     Uuid::parse_str(id).ok().map(|uuid| uuid.to_string())
 }
 
+fn import_id(id: Option<Uuid>) -> Result<Option<String>, Response> {
+    match id {
+        Some(value) if value.get_version_num() == 5 => Ok(Some(value.to_string())),
+        Some(_) => Err(error(StatusCode::BAD_REQUEST, "Import IDs must be UUIDv5.")),
+        None => Ok(None),
+    }
+}
+
+// Imported UUIDv5 keys sort below timestamp-ordered reviewer saves in both stores.
+fn insight_storage_key(id: &str) -> String {
+    if id.as_bytes().get(14) == Some(&b'5') {
+        format!("!{id}")
+    } else {
+        id.to_owned()
+    }
+}
+
 #[cfg_attr(target_arch = "wasm32", worker::send)]
 async fn create(
     State(store): State<InsightStore>,
@@ -190,9 +208,15 @@ async fn create(
         );
     }
     // UUIDv7 makes the same newest-first cursor work in the directory and DO stores.
-    let id = uuid::Builder::from_unix_timestamp_millis(now.timestamp_millis() as u64, &random)
-        .into_uuid()
-        .to_string();
+    let imported = match import_id(body.import_id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let id = imported.unwrap_or_else(|| {
+        uuid::Builder::from_unix_timestamp_millis(now.timestamp_millis() as u64, &random)
+            .into_uuid()
+            .to_string()
+    });
     let record = SavedInsight {
         url: format!(
             "{}?insight={id}",
@@ -203,6 +227,25 @@ async fn create(
         query: body.query,
         created_at: now.to_rfc3339(),
     };
+    if body.import_id.is_some() {
+        let expected = (record.name.clone(), record.query.clone());
+        if scope.api_key.trim().is_empty() {
+            return error(StatusCode::BAD_REQUEST, "A project is required.");
+        }
+        return match store.execute(&scope.api_key, Operation::Save(record)).await {
+            Ok(Output::One(saved)) if (&saved.name, &saved.query) == (&expected.0, &expected.1) => {
+                (StatusCode::OK, Json(saved)).into_response()
+            }
+            Ok(Output::One(_)) => error(
+                StatusCode::CONFLICT,
+                "Imported insight already exists with another definition.",
+            ),
+            _ => error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Saved insight storage is unavailable.",
+            ),
+        };
+    }
     execute(store, scope, Operation::Save(record), StatusCode::CREATED).await
 }
 

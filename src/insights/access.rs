@@ -164,10 +164,30 @@ pub(super) fn chart_query(
             "year" => now.checked_sub_months(Months::new(12)),
             "2y" => now.checked_sub_months(Months::new(24)),
             "5y" => now.checked_sub_months(Months::new(60)),
+            value if value.starts_with("utc_days_") => {
+                let days: i64 = value["utc_days_".len()..]
+                    .parse()
+                    .ok()
+                    .filter(|days| (0..=366).contains(days))
+                    .ok_or("Unsupported saved calendar range.")?;
+                Some(
+                    now.date_naive().and_hms_opt(0, 0, 0).unwrap().and_utc() - Duration::days(days),
+                )
+            }
             _ => return Err("Unsupported saved date preset."),
         };
         query.date_from = from.map(|date| date.to_rfc3339());
-        query.date_to = from.map(|_| now.to_rfc3339());
+        let end = if preset.starts_with("utc_days_") {
+            now.date_naive()
+                .succ_opt()
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap()
+                .and_utc()
+        } else {
+            now
+        };
+        query.date_to = from.map(|_| end.to_rfc3339());
     }
     let from = dates
         .date_from

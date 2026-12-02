@@ -2591,7 +2591,12 @@
         }
         const to = new Date();
         const from = new Date(to);
-        if (preset === "today") {
+        const calendar = /^utc_days_(\d{1,3})$/.exec(preset);
+        if (calendar && Number(calendar[1]) <= 366) {
+          from.setUTCHours(0, 0, 0, 0);
+          from.setUTCDate(from.getUTCDate() - Number(calendar[1]));
+          to.setUTCHours(24, 0, 0, 0);
+        } else if (preset === "today") {
           from.setHours(0, 0, 0, 0);
         } else if (preset === "24h") {
           from.setDate(from.getDate() - 1);
@@ -2618,7 +2623,8 @@
       }
 
       function setDatePresetState(preset) {
-        let rangeLabel = "Custom range";
+        const calendar = /^utc_days_(\d{1,3})$/.exec(preset);
+        let rangeLabel = calendar ? `Today and previous ${calendar[1]} UTC days` : "Custom range";
         for (const button of document.querySelectorAll("[data-date-preset]")) {
           const selected = button.dataset.datePreset === preset;
           if (selected) rangeLabel = preset === "max" ? "All time" : button.textContent;
