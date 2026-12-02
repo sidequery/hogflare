@@ -1,5 +1,7 @@
 #[path = "helpers/mod.rs"]
 mod helpers;
+#[path = "helpers/alert_worker.rs"]
+mod alert_worker;
 #[path = "helpers/lifecycle_worker.rs"]
 mod lifecycle_worker;
 #[path = "helpers/query_worker.rs"]
@@ -544,6 +546,15 @@ fn spawn_wrangler_dev(
     port: u16,
     log_dir: &Path,
 ) -> Result<WranglerDev, Box<dyn std::error::Error>> {
+    spawn_wrangler_dev_with_options(config_path, port, log_dir, &[])
+}
+
+fn spawn_wrangler_dev_with_options(
+    config_path: &PathBuf,
+    port: u16,
+    log_dir: &Path,
+    options: &[&str],
+) -> Result<WranglerDev, Box<dyn std::error::Error>> {
     let stdout_path = log_dir.join("wrangler.stdout.log");
     let stderr_path = log_dir.join("wrangler.stderr.log");
     let stdout = fs::File::create(&stdout_path)?;
@@ -565,6 +576,7 @@ fn spawn_wrangler_dev(
         .arg(log_dir.join("wrangler-state"))
         .arg("--log-level")
         .arg("error")
+        .args(options)
         .env("WRANGLER_SEND_METRICS", "false")
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr))

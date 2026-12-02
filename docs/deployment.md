@@ -94,6 +94,8 @@ cp wrangler.toml.example wrangler.toml
 
 Keep the Durable Object bindings and all migrations from [the example](../wrangler.toml.example), including the saved insights and flag configuration stores. When upgrading an existing Worker, append the new bindings and migration to the existing configuration.
 
+To enable [saved insight alerts](saved-insights.md#insight-alerts), include the example five-minute Cron Trigger and configure the webhook destination, signing secret, and public reviewer origin on the Worker. Deploy the updated query service before enabling rules. On native deployments, configure the same settings and put `HOGFLARE_INSIGHTS_DIR` on a persistent local volume.
+
 ## Configuration Reference
 
 | Setting | Required | Notes |

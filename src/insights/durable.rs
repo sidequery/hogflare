@@ -52,6 +52,7 @@ impl DurableObject for InsightDurableObject {
         }
         let storage = self.state.storage();
         let output = match req.json::<Operation>().await? {
+            Operation::Alert(action) => Output::Alert(alert(&storage.sql(), action)?),
             Operation::Dashboard(action) => Output::Dashboard(dashboard(&storage.sql(), action)?),
             Operation::Save(record) => {
                 storage
@@ -98,6 +99,40 @@ impl DurableObject for InsightDurableObject {
         };
         Response::from_json(&output)
     }
+}
+
+fn alert(
+    db: &worker::SqlStorage,
+    action: super::alerts::Action,
+) -> worker::Result<super::alerts::Reply> {
+    use super::alerts::Book;
+
+    #[derive(serde::Deserialize)]
+    struct Row {
+        record: String,
+    }
+
+    // This read/modify/write is synchronous inside the project Durable Object.
+    db.exec(
+        "create table if not exists insight_alerts (id integer primary key, record text not null)",
+        None,
+    )?;
+    let mut book: Book = db
+        .exec("select record from insight_alerts where id = 1", None)?
+        .to_array::<Row>()?
+        .into_iter()
+        .next()
+        .map(|row| serde_json::from_str(&row.record))
+        .transpose()?
+        .unwrap_or_default();
+    let (reply, changed) = book.apply(action);
+    if changed {
+        db.exec(
+            "insert or replace into insight_alerts (id, record) values (1, ?)",
+            vec![serde_json::to_string(&book)?.into()],
+        )?;
+    }
+    Ok(reply)
 }
 
 fn dashboard(

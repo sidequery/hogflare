@@ -948,6 +948,7 @@ mod tests {
         AppState {
             reviewer: Default::default(),
             insights: Default::default(),
+            alerts: Default::default(),
             flag_control: Default::default(),
             import_token: None,
             pipeline: Arc::new(pipeline),

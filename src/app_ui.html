@@ -924,6 +924,9 @@
       .insight-dialog [role=status]:empty { display: none; }
       .insight-dialog [hidden] { display: none; }
       .insight-list-row { border-bottom: 1px solid var(--line); padding: 8px 0; overflow-wrap: anywhere; }
+      .insight-alert-rule { border-top: 1px solid var(--line); padding-top: 10px; }
+      .insight-alert-rule .insight-alert-actions { margin-top: 8px; }
+      .insight-alert-actions { display: flex; flex-wrap: wrap; gap: 6px; }
       .insight-dialog a { color: var(--ink); text-decoration: underline; }
       .insight-point { cursor: pointer; }
       .insight-point:focus { outline: 2px solid currentColor; }
@@ -3687,7 +3690,12 @@
         const save = insightButton("Save insight", showSaveInsight);
         save.prepend(insightIcon("save"));
         save.classList.add("insight-save");
-        right.append(renderAnalyticsDateMenu(), saved, save);
+        right.append(renderAnalyticsDateMenu(), saved);
+        if (openedInsight) {
+          const insight = openedInsight;
+          right.append(insightButton("Alerts", () => showInsightAlerts(insight)));
+        }
+        right.append(save);
         bar.append(left, right);
         return bar;
       }
@@ -5041,13 +5049,18 @@
           try {
             const saved = await requestJson("/analytics/api/insights/" + encodeURIComponent(params.get("insight")));
             if (state.section !== "analytics") return;
+            const dateOverride = savedInsightDateOverride(params);
             if (saved.query.kind && insightKinds[saved.query.kind]?.script) {
-              location.replace(insightKinds[saved.query.kind].path + "?" + new URLSearchParams({insight:saved.id}));
+              location.replace(insightKinds[saved.query.kind].path + "?" + savedInsightParams({...saved, dateOverride}));
               return;
             }
             params = new URLSearchParams(saved.query);
+            if (dateOverride) {
+              for (const [key, value] of Object.entries(dateOverride)) params.set(key, value);
+              params.delete("date_preset");
+            }
             preset = params.get("date_preset") || "";
-            openedInsight = saved;
+            openedInsight = { ...saved, dateOverride };
           } catch (error) {
             els.activeTitle.textContent = "Saved insight unavailable";
             showMessage("error", "Saved insight unavailable", error.message);

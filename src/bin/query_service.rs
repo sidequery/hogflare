@@ -85,6 +85,8 @@ async fn query(State(service): State<Service>, Json(mut query): Json<Value>) -> 
                     | "product_funnel"
                     | "product_retention"
                     | "experiments"
+                    | "insight_alert_source"
+                    | "insight_alert_value"
             )
         ) {
             return StatusCode::BAD_REQUEST.into_response();
