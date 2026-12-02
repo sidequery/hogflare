@@ -135,13 +135,18 @@ def query_experiment(con, events_sql, query):
             from enrolled e join calls c on c.person = e.person
                 and c.event_time >= e.first_at and c.event_time <= e.due_at
                 and c.variant <> e.variant
+        ), outcome_events as (
+            select person, event_time, event_type = p.primary_event as converted,
+                event_type = p.guardrail as had_guardrail
+            from observed cross join parameters p
+            where event_type in (p.primary_event, p.guardrail)
         ), outcomes as (
             select e.person,
-                count(*) filter (where o.event_type = p.primary_event) > 0 as converted,
-                count(*) filter (where o.event_type = p.guardrail) > 0 as had_guardrail
+                count(*) filter (where o.converted) > 0 as converted,
+                count(*) filter (where o.had_guardrail) > 0 as had_guardrail
             from enrolled e cross join parameters p
-            left join observed o on o.person = e.person and o.event_time > e.first_at
-                and o.event_time <= e.due_at and o.event_type in (p.primary_event, p.guardrail)
+            left join outcome_events o on o.person = e.person
+                and o.event_time > e.first_at and o.event_time <= e.due_at
             where e.due_at <= p.as_of
             group by e.person
         ), counts as (

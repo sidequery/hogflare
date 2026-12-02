@@ -137,6 +137,19 @@ class ExperimentResults(unittest.TestCase):
         self.assertGreater(guardrail["interval"][1], 0.025)
         self.assertLess(guardrail["interval"][0], 0)
 
+    def test_outcome_join_keeps_mature_nonconverters_and_counts_each_person_once(self):
+        self.call("anon", "control", 10)
+        self.call("guest", "new", 10)
+        self.call("silent", "new", 10)
+        self.add("member", "$exception", 11)
+        self.add("member", "$exception", 12)
+        self.add("guest", "bought", 11)
+        self.add("guest", "bought", 12)
+        self.add("never-enrolled", "bought", 12)
+        arms = self.run_model()["arms"]
+        self.assertEqual([(a["mature"], a["converted"], a["guardrail"]) for a in arms],
+                         [(1, 0, 1), (2, 1, 0)])
+
     def test_detects_multi_arm_sample_ratio_mismatch_without_intervals(self):
         self.arms[0]["basis_points"] = 3500
         self.arms[1]["basis_points"] = 3500
